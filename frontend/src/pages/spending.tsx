@@ -1,0 +1,270 @@
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/lib/api";
+import { CHART_COLORS, Donut, TimeSeriesBar } from "@/components/charts";
+import { useDateRange } from "@/components/date-range-picker";
+import { SectionCard } from "@/components/stat-card";
+import { Alert, CaveatList } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { fmtDate, fmtMoney, fmtMonthShort, fmtPct, signClass } from "@/lib/format";
+import type { SpendingResponse, Transaction } from "@/lib/types";
+
+interface MonthlySeries {
+  metrics: {
+    categories: { id: string; name: string }[];
+    series: { month: string; is_partial: boolean; total: number; other: number; [key: string]: unknown }[];
+  };
+  methodology: string;
+  caveats: string[];
+}
+
+export default function SpendingPage() {
+  const { start, end } = useDateRange();
+  const [drillCategory, setDrillCategory] = useState<{ id: string; name: string } | null>(null);
+
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["spending", start, end],
+    queryFn: () => api.get<SpendingResponse>(`/dashboard/spending?start=${start}&end=${end}`),
+  });
+
+  const monthly = useQuery({
+    queryKey: ["monthly-cats", start, end],
+    queryFn: () => api.get<MonthlySeries>(`/analytics/spending/monthly-by-category?start=${start}&end=${end}`),
+  });
+
+  const drillTxns = useQuery({
+    queryKey: ["drill", drillCategory?.id, start, end],
+    queryFn: () =>
+      api.get<Transaction[]>(
+        `/transactions?category_id=${drillCategory?.id}&start_date=${start}&end_date=${end}&limit=200`,
+      ),
+    enabled: drillCategory !== null,
+  });
+
+  const trendSeries = useMemo(() => {
+    const cats = monthly.data?.metrics.categories ?? [];
+    const series = monthly.data?.metrics.series ?? [];
+    return {
+      cats,
+      series: series.map((s) => ({
+        ...s,
+        label: s.is_partial ? `${fmtMonthShort(s.month)} (partial)` : fmtMonthShort(s.month),
+      })),
+    };
+  }, [monthly.data]);
+
+  if (isLoading) return <Skeleton className="h-[600px]" />;
+  if (error || !data) return <Alert variant="warning">Could not load spending data: {String(error)}</Alert>;
+
+  const cats = data.by_category.metrics.categories;
+  const merchants = data.by_merchant.metrics.merchants;
+  const growth = (data.growth.metrics.growth_by_category as {
+    category_id: string;
+    category_name: string;
+    current: number;
+    comparison: number;
+    delta: number;
+    pct_change: number | null;
+  }[]) ?? [];
+  const total = data.by_category.metrics.total_spending;
+  const essential = cats.filter((c) => c.is_essential).reduce((s, c) => s + c.total, 0);
+
+  const donutData = cats.slice(0, 10).map((c, i) => ({
+    name: c.category_name,
+    value: c.total,
+    color: CHART_COLORS[i % CHART_COLORS.length],
+  }));
+
+  const chartSeries = trendSeries.cats.map((c, i) => ({
+    key: `cat:${c.id}`,
+    label: c.name,
+    color: CHART_COLORS[i % CHART_COLORS.length],
+  }));
+
+  const fastestGrowing = [...growth]
+    .filter((g) => g.comparison > 0 && g.pct_change !== null)
+    .sort((a, b) => (b.pct_change ?? 0) - (a.pct_change ?? 0))
+    .slice(0, 3);
+
+  return (
+    <>
+      <div>
+        <h1 className="text-xl font-semibold tracking-tight">Spending</h1>
+        <p className="text-sm text-muted-foreground">
+          {start} → {end} · Total {fmtMoney(total)} · Essential {fmtMoney(essential)} (
+          {fmtPct(total ? essential / total : null, 0)})
+        </p>
+      </div>
+
+      <SectionCard
+        title="Monthly expense trend by category"
+        subtitle={monthly.data?.methodology ?? ""}
+        className="col-span-full"
+      >
+        <TimeSeriesBar data={trendSeries.series} xKey="label" series={[...chartSeries, { key: "other", label: "Other", color: "#94a3b8" }]} height={320} />
+        <CaveatList caveats={monthly.data?.caveats ?? []} />
+      </SectionCard>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <SectionCard title="Category breakdown" subtitle="Click a row to see its transactions">
+          <div className="grid gap-4 md:grid-cols-2">
+            <Donut data={donutData} height={240} />
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Category</TableHead>
+                  <TableHead className="text-right">Total</TableHead>
+                  <TableHead className="text-right">Share</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {cats.map((c) => (
+                  <TableRow
+                    key={c.category_id ?? "uncategorized"}
+                    className="cursor-pointer"
+                    onClick={() =>
+                      c.category_id && setDrillCategory({ id: c.category_id, name: c.category_name })
+                    }
+                  >
+                    <TableCell>
+                      <span className="flex items-center gap-1.5">
+                        {c.category_name}
+                        {c.is_essential && <Badge variant="secondary">essential</Badge>}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{fmtMoney(c.total)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{fmtPct(c.share_of_spending)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </SectionCard>
+
+        <div className="space-y-4">
+          <SectionCard title="Merchant / payee breakdown" subtitle={data.by_merchant.methodology}>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Merchant</TableHead>
+                  <TableHead className="text-right">Total</TableHead>
+                  <TableHead className="text-right">Share</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {merchants.slice(0, 12).map((m) => (
+                  <TableRow key={m.merchant_id ?? m.merchant_name}>
+                    <TableCell>{m.merchant_name}</TableCell>
+                    <TableCell className="text-right tabular-nums">{fmtMoney(m.total)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{fmtPct(m.share_of_spending)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </SectionCard>
+
+          <SectionCard title="Category changes vs previous period" subtitle={data.growth.methodology}>
+            <div className="space-y-2">
+              {growth.slice(0, 8).map((g) => (
+                <div key={g.category_id} className="flex items-center justify-between gap-2 text-sm">
+                  <span className="truncate">{g.category_name}</span>
+                  <div className="flex items-center gap-3 tabular-nums">
+                    <span className="text-muted-foreground">{fmtMoney(g.current)}</span>
+                    <span className={signClass(g.delta)}>
+                      {g.delta > 0 ? "+" : ""}
+                      {fmtMoney(g.delta)}
+                    </span>
+                    <Badge variant={g.delta > 0 ? "negative" : g.delta < 0 ? "positive" : "secondary"}>
+                      {g.pct_change !== null ? `${g.pct_change > 0 ? "+" : ""}${(g.pct_change * 100).toFixed(0)}%` : "new"}
+                    </Badge>
+                  </div>
+                </div>
+              ))}
+              {growth.length === 0 && <p className="text-sm text-muted-foreground">No comparison data available.</p>}
+            </div>
+          </SectionCard>
+        </div>
+      </div>
+
+      {fastestGrowing.length > 0 && (
+        <SectionCard title="Fastest-growing categories" subtitle="Ranked by percentage change vs the equivalent previous period">
+          <div className="grid gap-2 sm:grid-cols-3">
+            {fastestGrowing.map((g) => (
+              <div key={g.category_id} className="rounded-lg border p-3">
+                <div className="text-sm font-medium">{g.category_name}</div>
+                <div className="mt-1 text-lg font-semibold text-negative tabular-nums">
+                  +{fmtPct(g.pct_change, 0)}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {fmtMoney(g.comparison)} → {fmtMoney(g.current)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </SectionCard>
+      )}
+
+      {data.caveats.length > 0 && (
+        <SectionCard title="Data caveats">
+          <CaveatList caveats={data.caveats} />
+        </SectionCard>
+      )}
+
+      <Dialog open={drillCategory !== null} onOpenChange={(o) => !o && setDrillCategory(null)}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>{drillCategory?.name} — transactions</DialogTitle>
+            <DialogDescription>
+              {start} → {end} · largest expenses first
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[60vh] overflow-y-auto">
+            {drillTxns.isLoading ? (
+              <Skeleton className="h-40" />
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Date</TableHead>
+                    <TableHead>Merchant</TableHead>
+                    <TableHead>Description</TableHead>
+                    <TableHead className="text-right">Amount</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {drillTxns.data?.map((t) => (
+                    <TableRow key={t.id}>
+                      <TableCell className="whitespace-nowrap">{fmtDate(t.posted_date)}</TableCell>
+                      <TableCell>{t.merchant_name ?? t.payee ?? "—"}</TableCell>
+                      <TableCell className="max-w-[300px] truncate text-muted-foreground">
+                        {t.original_description ?? "—"}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-negative">{fmtMoney(t.amount)}</TableCell>
+                    </TableRow>
+                  ))}
+                  {drillTxns.data?.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={4} className="text-center text-muted-foreground">
+                        No transactions in this period.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            )}
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setDrillCategory(null)}>
+              Close
+            </Button>
+            <Button onClick={() => setDrillCategory(null)}>Review in Transactions</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

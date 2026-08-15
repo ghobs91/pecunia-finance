@@ -1,0 +1,48 @@
+"""Import all models so Alembic autogenerate and Base.metadata see them."""
+
+from app.models.accounts import AccountBalanceSnapshot, FinancialAccount, Institution
+from app.models.entities import Household, Session, User
+from app.models.imports import ImportBatch, ImportMapping, ImportRecord
+from app.models.investments import (
+    InvestmentHoldingSnapshot,
+    InvestmentSecurity,
+    InvestmentTransaction,
+)
+from app.models.llm import AnalysisReport, LlmConversation, LlmMessage, LlmToolAuditLog
+from app.models.planning import AssetAllocationTarget, CashReservePolicy, FinancialGoal
+from app.models.transactions import (
+    CategorizationRule,
+    Category,
+    Merchant,
+    RecurringTransactionRule,
+    Transaction,
+    TransactionSplit,
+)
+
+__all__ = [
+    "AccountBalanceSnapshot",
+    "AnalysisReport",
+    "AssetAllocationTarget",
+    "CashReservePolicy",
+    "CategorizationRule",
+    "Category",
+    "FinancialAccount",
+    "FinancialGoal",
+    "Household",
+    "ImportBatch",
+    "ImportMapping",
+    "ImportRecord",
+    "Institution",
+    "InvestmentHoldingSnapshot",
+    "InvestmentSecurity",
+    "InvestmentTransaction",
+    "LlmConversation",
+    "LlmMessage",
+    "LlmToolAuditLog",
+    "Merchant",
+    "RecurringTransactionRule",
+    "Session",
+    "Transaction",
+    "TransactionSplit",
+    "User",
+]

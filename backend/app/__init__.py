@@ -1,0 +1,1 @@
+"""Pecunia backend application package."""

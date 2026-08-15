@@ -1,0 +1,61 @@
+"""Application settings loaded from environment variables (.env in compose)."""
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # Deployment
+    env: str = "development"
+    tz: str = "America/New_York"
+
+    # Database
+    database_url: str = "postgresql+psycopg2://pecunia:change_me_dev_only@localhost:5432/pecunia"
+
+    # Secrets
+    secret_key: str = "dev-only-insecure-secret-change-me"
+    encryption_key: str = ""  # base64 Fernet key; empty = encryption disabled (dev only)
+
+    # HTTP / CORS
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    # Session cookies
+    cookie_secure: bool = False
+    session_ttl_hours: int = 24 * 7  # 7 days
+
+    # Login rate limiting
+    login_max_attempts: int = 5
+    login_window_seconds: int = 900  # 15 minutes
+
+    # Local LLM
+    ollama_url: str = "http://localhost:11434"
+    ollama_model: str = "llama3.1"
+    ollama_timeout: float = 120.0
+    llm_mock_mode: bool = False  # deterministic canned responses (tests, no GPU)
+
+    # Seed / demo
+    seed_demo: bool = True
+    demo_user_email: str = "demo@pecunia.home"
+    demo_user_password: str = "pecunia-demo-password"
+
+    # Jobs
+    jobs_enabled: bool = True
+
+    @property
+    def is_production(self) -> bool:
+        return self.env.lower() in {"production", "prod"}
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

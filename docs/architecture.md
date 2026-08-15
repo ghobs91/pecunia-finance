@@ -46,22 +46,28 @@ class ProviderProtocol(Protocol):
     def fetch_balances(self, institution) -> list[RawBalance]: ...
 ```
 
-Planned implementations (none ship credentials in this MVP):
-
-| Connector | Where it goes | Notes |
-|---|---|---|
-| SimpleFIN | `app/imports/simplefin_provider.py` | HTTPS token; store encrypted via `security.encryption` |
-| Plaid | `app/imports/plaid_provider.py` | Item tokens encrypted at rest; sync via `jobs` |
-| OFX/QFX | `app/imports/ofx_provider.py` | `ofxparse`-style parser producing RawTransaction |
-| Broker CSV | reuse `csv_import` with institution-specific saved mappings | Schwab/Fidelity/… presets |
+| Connector | Status | Where it lives | Notes |
+|---|---|---|---|
+| CSV | ✅ implemented | `app/imports/csv_import.py` | UI-driven wizard |
+| SimpleFIN | ✅ implemented | `app/imports/simplefin_provider.py` | Read-only bridge; setup token encrypted at rest; HTTP Basic auth; hourly sync job |
+| Plaid | planned | `app/imports/plaid_provider.py` | Item tokens encrypted at rest; sync via `jobs` |
+| OFX/QFX | planned | `app/imports/ofx_provider.py` | `ofxparse`-style parser producing RawTransaction |
+| Broker CSV | planned | reuse `csv_import` with institution-specific saved mappings | Schwab/Fidelity/… presets |
 
 Connector credentials live in `institution.connector_config_encrypted` (Fernet). Connectors are
-**disabled by default**; the `connector_type` column is `csv` unless explicitly configured.
-The mock provider (`MockProvider`) exists for tests.
+**disabled by default**; `connector_type` is `csv` until credentials are configured. A mock
+provider (`MockProvider`) exists for tests.
 
-**Where sync jobs will be added:** `app/jobs/tasks.py` gains `sync_connector_transactions_job`.
-The job interface (`JobRunner`) is already isolated — swap APScheduler for Celery/Redis by
-implementing the same interface and changing `build_job_runner()`.
+**Sync flow** (`app/services/sync.py`): provider source accounts are routed to internal
+accounts via `financial_account.source_account_id`. Transactions go through the same canonical
+idempotent commit as CSV imports (external-ID + hash dedupe, import-batch audit). Balance
+snapshots are upserted per (account, date) and sign-normalized to Pecunia's convention
+(liabilities negative). Unmatched source accounts are reported so the user can link them.
+
+**Where sync jobs live:** `app/jobs/tasks.sync_connectors_job` runs hourly and syncs every
+active institution whose connector type is registered. The job interface (`JobRunner`) is
+isolated — swap APScheduler for Celery/Redis by implementing the same interface and changing
+`build_job_runner()`.
 
 ## 2. Canonical data layer
 

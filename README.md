@@ -125,6 +125,22 @@ No financial data is ever sent to a cloud LLM — the Ollama endpoint is your lo
 - Download the example CSV from the import page or `/api/imports/example.csv`
 - Every import batch is retained for audit and can be **rolled back** (removes its transactions)
 
+## SimpleFIN connector (optional, read-only)
+
+[SimpleFIN](https://www.simplefin.org) is a read-only bridge to banks and credit cards.
+
+1. Create a **setup token** at the SimpleFIN bridge.
+2. In Pecunia: **Settings → Connectors** → add the institution → paste the setup token → Save.
+   The token is encrypted at rest with `ENCRYPTION_KEY` and never returned by the API.
+3. Click **Sync now**. The sync is read-only: it pulls transactions and balances only.
+4. If a source account is not yet linked, the sync result lists it — choose the matching
+   internal account and click **Link** (this sets the account's `source_account_id`).
+5. Configured institutions sync automatically every hour (background job).
+
+Balance signs are normalized to Pecunia's convention (liabilities negative).
+Duplicate transactions are detected via the provider transaction ID and skipped — re-syncing
+is always safe. Syncs are recorded as import batches and can be rolled back like any import.
+
 ## Development (no Docker)
 
 Backend:
@@ -164,7 +180,7 @@ make lint              # ruff + eslint
 - **CSRF**: state-changing requests must echo the `pecunia_csrf` cookie in the
   `X-CSRF-Token` header. The bundled frontend does this automatically.
 - Login attempts are rate-limited (5 failures / 15 min per username+IP).
-- Connector tokens (future Plaid/SimpleFIN) are encrypted at rest with `ENCRYPTION_KEY` (Fernet).
+- Connector tokens (SimpleFIN today; Plaid later) are encrypted at rest with `ENCRYPTION_KEY` (Fernet).
 - Structured JSON logs are written to stdout (`docker compose logs backend`). Account numbers,
   tokens, transaction descriptions, and prompts are redacted by the logging layer.
 - Keep `SEED_DEMO=true` only for first boot; it is a no-op once any household exists.
@@ -198,10 +214,12 @@ gunzip -c backups/pecunia-<file>.sql.gz | docker exec -i pecunia-db-1 psql -U pe
 ## Roadmap (where provider integrations go)
 
 Provider adapters implement `ProviderProtocol` in `backend/app/imports/` and register in
-`PROVIDER_REGISTRY`. Planned: SimpleFIN → Plaid → OFX/QFX → broker CSV. Real connectors stay
-**disabled by default**; a sync job interface (`backend/app/jobs/`) is already isolated so
-APScheduler can be replaced with Celery/Redis without touching job logic. See
-[`docs/architecture.md`](docs/architecture.md) for the exact extension points.
+`PROVIDER_REGISTRY`. Implemented: CSV and **SimpleFIN** (read-only, token encrypted at rest,
+hourly sync). Planned: Plaid → OFX/QFX → broker CSV presets. Real connectors stay
+**disabled by default** until credentials are explicitly configured; a sync job interface
+(`backend/app/jobs/`) is already isolated so APScheduler can be replaced with Celery/Redis
+without touching job logic. See [`docs/architecture.md`](docs/architecture.md) for the exact
+extension points.
 
 ## API docs
 

@@ -30,6 +30,8 @@ class AccountUpdate(BaseModel):
     is_active: bool | None = None
     exclude_from_reports: bool | None = None
     closed_at: date | None = None
+    # External account id from a connector (SimpleFIN/Plaid); null unlinks.
+    source_account_id: str | None = Field(default=None, max_length=255)
 
 
 class AccountOut(ORMModel):
@@ -41,6 +43,7 @@ class AccountOut(ORMModel):
     subtype: str | None
     currency: str
     account_number_last4: str | None
+    source_account_id: str | None
     current_balance: float | None
     is_active: bool
     exclude_from_reports: bool

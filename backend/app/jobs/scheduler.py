@@ -7,7 +7,11 @@ from apscheduler.triggers.cron import CronTrigger
 
 from app.config import settings
 from app.jobs.runner import JobRunner
-from app.jobs.tasks import data_freshness_check_job, refresh_recurring_rules_job
+from app.jobs.tasks import (
+    data_freshness_check_job,
+    refresh_recurring_rules_job,
+    sync_connectors_job,
+)
 from app.logging_conf import get_logger
 
 log = get_logger("pecunia.jobs.scheduler")
@@ -30,8 +34,14 @@ class ApschedulerJobRunner(JobRunner):
             id="freshness_check",
             replace_existing=True,
         )
+        self._scheduler.add_job(
+            sync_connectors_job,
+            CronTrigger(minute=15),
+            id="connector_sync",
+            replace_existing=True,
+        )
         self._scheduler.start()
-        log.info("scheduler_started", jobs=2)
+        log.info("scheduler_started", jobs=3)
 
     def shutdown(self) -> None:
         if self._scheduler.running:

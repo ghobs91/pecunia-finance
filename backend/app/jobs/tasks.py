@@ -96,3 +96,47 @@ def data_freshness_check_job() -> None:
             log.info("data_freshness", household=str(hh.id), days_since_latest_transaction=days)
     finally:
         db.close()
+
+
+def sync_connectors_job() -> None:
+    """Hourly: sync every institution that has a registered connector.
+
+    Skips institutions whose connector_type is not in the provider registry
+    (csv/seed) and logs per-institution summaries. Failures are isolated so
+    one bad institution cannot block the others.
+    """
+    from app.imports.providers import get_provider
+    from app.models.accounts import Institution
+    from app.models.entities import User
+    from app.services.sync import sync_institution
+
+    db: Session = SessionLocal()
+    try:
+        institutions = db.scalars(select(Institution).where(Institution.is_active.is_(True))).all()
+        for inst in institutions:
+            if get_provider(inst.connector_type) is None:
+                continue
+            user = db.scalar(select(User).where(User.household_id == inst.household_id).limit(1))
+            if user is None:
+                continue
+            try:
+                summary = sync_institution(
+                    db, household_id=inst.household_id, user=user, institution=inst
+                )
+                log.info(
+                    "connector_job_synced",
+                    institution=str(inst.id),
+                    connector=inst.connector_type,
+                    imported=summary["transactions_imported"],
+                    duplicates=summary["transactions_duplicate"],
+                )
+            except Exception as exc:
+                db.rollback()
+                log.warning(
+                    "connector_job_failed",
+                    institution=str(inst.id),
+                    connector=inst.connector_type,
+                    error=str(exc),
+                )
+    finally:
+        db.close()

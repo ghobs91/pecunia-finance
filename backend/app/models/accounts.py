@@ -63,6 +63,8 @@ class FinancialAccount(Base):
     currency: Mapped[str] = mapped_column(String(8), default="USD")
     # Masked identifier for display, e.g. "1234" -> "•••1234".
     account_number_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    # External account identifier from a connector (e.g. SimpleFIN account id).
+    source_account_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     # Latest known balance (sign convention: liabilities negative).
     current_balance: Mapped[float | None] = mapped_column(Numeric(18, 2), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

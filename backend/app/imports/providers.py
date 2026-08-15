@@ -1,9 +1,14 @@
 """Provider abstraction layer.
 
-Real connectors (Plaid, SimpleFIN, OFX/QFX, broker CSV) are future work.
-They will implement `ProviderProtocol` and register in PROVIDER_REGISTRY.
-This MVP ships only the CSV provider (fully implemented in csv_import.py)
-and a mock provider for tests. No real credentials are ever used here.
+Connectors implement `ProviderProtocol` (or a richer protocol) and
+register in PROVIDER_REGISTRY. Providers convert source data into
+provider-neutral `RawTransaction` / `RawBalance` dataclasses, which the
+canonical import service (`services.imports`) normalizes, dedupes, and
+persists. Providers never write to the database directly.
+
+Implemented: CSV (csv_import.py, UI-driven), SimpleFIN (read-only bridge),
+and a mock provider for tests. Plaid / OFX-QFX follow the same pattern.
+No real credentials are ever used in tests.
 """
 
 from __future__ import annotations
@@ -11,6 +16,7 @@ from __future__ import annotations
 from datetime import date
 
 from app.imports.csv_import import RawBalance, RawTransaction
+from app.imports.simplefin_provider import SimpleFinProvider
 from app.logging_conf import get_logger
 
 log = get_logger("pecunia.imports.providers")
@@ -49,6 +55,7 @@ class MockProvider:
 
 PROVIDER_REGISTRY: dict[str, object] = {
     "mock_provider": MockProvider(),
+    "simplefin": SimpleFinProvider(),
 }
 
 

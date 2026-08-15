@@ -6,6 +6,7 @@ from app.api import (
     accounts,
     analytics,
     auth,
+    connectors,
     dashboard,
     export,
     health,
@@ -26,3 +27,4 @@ api_router.include_router(dashboard.router)
 api_router.include_router(planning.router)
 api_router.include_router(llm_routes.router)
 api_router.include_router(export.router)
+api_router.include_router(connectors.router)

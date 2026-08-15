@@ -72,6 +72,8 @@ class RawTransaction:
     description: str | None = None
     category_hint: str | None = None
     is_pending: bool = False
+    # Identifier of the account at the source provider (used for routing).
+    source_account_id: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
 

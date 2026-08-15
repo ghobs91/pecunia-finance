@@ -13,6 +13,11 @@ os.environ.setdefault(
 )
 os.environ.setdefault("JOBS_ENABLED", "false")
 os.environ.setdefault("LLM_MOCK_MODE", "true")
+# Test-only Fernet key so connector credentials can be encrypted in tests.
+if not os.environ.get("ENCRYPTION_KEY"):
+    from cryptography.fernet import Fernet
+
+    os.environ["ENCRYPTION_KEY"] = Fernet.generate_key().decode()
 
 import pytest
 from fastapi.testclient import TestClient

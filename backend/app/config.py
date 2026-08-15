@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     ollama_timeout: float = 120.0
     llm_mock_mode: bool = False  # deterministic canned responses (tests, no GPU)
 
+    # SimpleFIN connector
+    simplefin_base_url: str = "https://beta-bridge.simplefin.org"
+
     # Seed / demo
     seed_demo: bool = True
     demo_user_email: str = "demo@pecunia.home"

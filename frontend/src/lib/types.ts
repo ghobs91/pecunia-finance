@@ -17,6 +17,7 @@ export interface Account {
   subtype: string | null;
   currency: string;
   account_number_last4: string | null;
+  source_account_id: string | null;
   current_balance: number | null;
   is_active: boolean;
   exclude_from_reports: boolean;
@@ -42,6 +43,42 @@ export interface Institution {
   website: string | null;
   connector_type: string;
   is_active: boolean;
+}
+
+export interface ConnectorStatus {
+  institution_id: string;
+  connector: string;
+  configured: boolean;
+  supported: boolean;
+  last_sync: {
+    id: string;
+    source_type: string;
+    rows_imported: number;
+    rows_duplicate: number;
+    rows_error: number;
+    created_at: string | null;
+  } | null;
+}
+
+export interface SyncSummary {
+  institution_id: string;
+  connector: string;
+  synced_at: string;
+  provider_errors: string[];
+  source_accounts_found: number;
+  accounts_synced: number;
+  transactions_imported: number;
+  transactions_duplicate: number;
+  transaction_errors: number;
+  balances_updated: number;
+  unmatched_source_accounts: {
+    source_id: string;
+    name: string;
+    currency: string;
+    balance: string | null;
+    balance_date: string | null;
+    transaction_count: number;
+  }[];
 }
 
 export interface Transaction {

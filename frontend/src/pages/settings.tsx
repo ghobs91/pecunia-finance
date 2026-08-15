@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { ConnectorsTab } from "@/components/connectors-tab";
 import { SectionCard } from "@/components/stat-card";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -19,6 +20,7 @@ export default function SettingsPage() {
   const [newGoal, setNewGoal] = useState({ name: "", target_amount: "", goal_type: "savings" });
   const [policyMonths, setPolicyMonths] = useState("");
   const [newTarget, setNewTarget] = useState({ name: "", asset_class: "us_equity", target_percent: "" });
+  const [newInstitution, setNewInstitution] = useState("");
   const [exportPass, setExportPass] = useState("");
   const [message, setMessage] = useState<string | null>(null);
 
@@ -70,6 +72,14 @@ export default function SettingsPage() {
     onSuccess: () => { setNewTarget({ name: "", asset_class: "us_equity", target_percent: "" }); invalidate("targets", "investments"); },
   });
 
+  const createInstitution = useMutation({
+    mutationFn: () => api.post("/institutions", { name: newInstitution, connector_type: "simplefin" }),
+    onSuccess: () => {
+      setNewInstitution("");
+      invalidate("institutions", "connector-statuses");
+    },
+  });
+
   const downloadBackup = async (encrypted: boolean) => {
     setMessage(null);
     try {
@@ -112,6 +122,7 @@ export default function SettingsPage() {
           <TabsTrigger value="goals">Goals</TabsTrigger>
           <TabsTrigger value="policy">Cash reserve</TabsTrigger>
           <TabsTrigger value="allocation">Allocation targets</TabsTrigger>
+          <TabsTrigger value="connectors">Connectors</TabsTrigger>
           <TabsTrigger value="backup">Backup</TabsTrigger>
         </TabsList>
 
@@ -156,6 +167,7 @@ export default function SettingsPage() {
                   <TableHead>Name</TableHead>
                   <TableHead>Type</TableHead>
                   <TableHead>Institution</TableHead>
+                  <TableHead>Connector link</TableHead>
                   <TableHead className="text-right">Current balance</TableHead>
                   <TableHead>Active</TableHead>
                 </TableRow>
@@ -166,6 +178,13 @@ export default function SettingsPage() {
                     <TableCell>{a.masked_number || a.name}</TableCell>
                     <TableCell className="capitalize">{a.type.replaceAll("_", " ")}</TableCell>
                     <TableCell>{a.institution_name ?? "—"}</TableCell>
+                    <TableCell>
+                      {a.source_account_id ? (
+                        <Badge variant="positive">{a.source_account_id}</Badge>
+                      ) : (
+                        <span className="text-muted-foreground">not linked</span>
+                      )}
+                    </TableCell>
                     <TableCell className="text-right tabular-nums">{fmtMoney(a.current_balance)}</TableCell>
                     <TableCell>{a.is_active ? "Yes" : "No"}</TableCell>
                   </TableRow>
@@ -260,6 +279,28 @@ export default function SettingsPage() {
               </TableBody>
             </Table>
           </SectionCard>
+        </TabsContent>
+
+        <TabsContent value="connectors">
+          <div className="mb-4 flex items-end gap-2">
+            <div className="space-y-1">
+              <Label htmlFor="new-institution">Add institution</Label>
+              <Input
+                id="new-institution"
+                placeholder="e.g. Example Community Bank"
+                value={newInstitution}
+                onChange={(e) => setNewInstitution(e.target.value)}
+                className="w-72"
+              />
+            </div>
+            <Button
+              disabled={!newInstitution.trim() || createInstitution.isPending}
+              onClick={() => createInstitution.mutate()}
+            >
+              Create
+            </Button>
+          </div>
+          <ConnectorsTab />
         </TabsContent>
 
         <TabsContent value="backup">

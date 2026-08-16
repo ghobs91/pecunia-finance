@@ -2,7 +2,8 @@
 
 Pecunia is a private, local-first application for understanding household finances:
 
-1. **Visual dashboards** — expenses, net worth, cash, investments, savings rate, allocation drift.
+1. **Visual dashboards** — expenses (with Sankey flow diagrams), net worth, cash, investments,
+   savings rate, allocation drift.
 2. **Intelligent analysis** — a local LLM (Ollama) that *explains* precomputed data through a
    restricted, read-only tool gateway. The LLM never computes financial numbers itself.
 
@@ -90,6 +91,12 @@ The demo dataset includes: checking, savings, a credit card, and a brokerage acc
 categorized expenses, biweekly income, internal transfers, recurring subscriptions, investment
 holdings with monthly snapshots, goals, and allocation targets. It is deterministic and clearly
 labeled as demo data. Reset it anytime with `make seed` (drops the database contents).
+
+### Creating your own household
+
+**First-time setup** on the login page lets anyone on your network register and create their own
+household (you become its owner). This is enabled by default because Pecunia is LAN/VPN-only;
+set `ALLOW_OPEN_REGISTRATION=false` in `.env` to restrict registration to invited members only.
 
 ## Connecting a local Ollama instance
 
@@ -204,6 +211,8 @@ gunzip -c backups/pecunia-<file>.sql.gz | docker exec -i pecunia-db-1 psql -U pe
 - Local-first: no cloud services, no telemetry, no third-party analytics.
 - Argon2id password hashing; sessions stored as SHA-256 hashes of opaque tokens.
 - Roles: **owner** (full access), **member** (edit), **viewer** (read-only).
+- Registration: open by default (`ALLOW_OPEN_REGISTRATION`) so household members can create their
+  own accounts on your LAN/VPN; disable it to keep membership invite-only.
 - The LLM is restricted to 14 read-only tools and cannot touch the database, shell, or network.
 - Account numbers are masked in the UI ("Checking •••1234"); full numbers are never stored
   (only the last 4 digits).

@@ -103,7 +103,10 @@ Comparison-period rules are enforced centrally:
 
 Exposed read-only at `/api/analytics/*` and aggregated per page at `/api/dashboard/*`
 (overview, spending, net-worth, cash-planning, investments). The frontend and the LLM tools
-consume **the same endpoints**.
+consume **the same endpoints**. The Spending page renders deterministic Sankey flows
+(Income → Categories, Categories → Merchants) built client-side from
+`spending_category_merchant_flows` and `calculate_cash_flow` (Apache ECharts; see
+`frontend/src/lib/sankey.ts` for the aggregation rules).
 
 ## 4. LLM analysis layer
 
@@ -137,8 +140,11 @@ consume **the same endpoints**.
 
 **Files:** `app/security/` — Argon2id password hashing, hashed opaque session tokens in
 HTTP-only cookies, double-submit CSRF tokens, in-memory login rate limiting, Fernet field
-encryption. Roles (owner/member/viewer) enforced by FastAPI dependencies. Structured JSON logs
-(structlog) redact sensitive keys. LAN/VPN-only deployment; no cloud calls anywhere in the stack.
+encryption. Roles (owner/member/viewer) enforced by FastAPI dependencies. Registration
+follows the `ALLOW_OPEN_REGISTRATION` setting: when enabled (default), anonymous users may
+create their own household (owner role); when disabled, membership is invite-only.
+Structured JSON logs (structlog) redact sensitive keys. LAN/VPN-only deployment; no cloud
+calls anywhere in the stack.
 
 ## Data model (canonical tables)
 

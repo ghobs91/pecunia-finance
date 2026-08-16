@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { CHART_COLORS, Donut, TimeSeriesBar } from "@/components/charts";
+import { Sankey } from "@/components/sankey";
+import { buildCategoriesToMerchants, buildIncomeToCategories } from "@/lib/sankey";
 import { useDateRange } from "@/components/date-range-picker";
 import { SectionCard } from "@/components/stat-card";
 import { Alert, CaveatList } from "@/components/ui/alert";
@@ -10,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fmtDate, fmtMoney, fmtMonthShort, fmtPct, signClass } from "@/lib/format";
 import type { SpendingResponse, Transaction } from "@/lib/types";
 
@@ -20,6 +23,20 @@ interface MonthlySeries {
   };
   methodology: string;
   caveats: string[];
+}
+
+interface CashFlowResult {
+  metrics: { income: number | null; expenses: number | null; net_cash_flow: number | null };
+}
+
+interface CategoryMerchantFlowsResult {
+  metrics: {
+    total_spending: number;
+    flows: { category_name: string; merchant_name: string; total: number }[];
+    truncated: boolean;
+  };
+  caveats: string[];
+  methodology: string;
 }
 
 export default function SpendingPage() {
@@ -35,6 +52,25 @@ export default function SpendingPage() {
     queryKey: ["monthly-cats", start, end],
     queryFn: () => api.get<MonthlySeries>(`/analytics/spending/monthly-by-category?start=${start}&end=${end}`),
   });
+
+  const cashFlow = useQuery({
+    queryKey: ["sankey-cashflow", start, end],
+    queryFn: () => api.get<CashFlowResult>(`/analytics/cash-flow?start=${start}&end=${end}`),
+  });
+
+  const flows = useQuery({
+    queryKey: ["sankey-flows", start, end],
+    queryFn: () => api.get<CategoryMerchantFlowsResult>(`/analytics/spending/category-merchant-flows?start=${start}&end=${end}`),
+  });
+
+  const incomeSankey = useMemo(
+    () => buildIncomeToCategories(cashFlow.data?.metrics.income, data?.by_category.metrics.categories ?? []),
+    [cashFlow.data, data],
+  );
+  const merchantSankey = useMemo(
+    () => buildCategoriesToMerchants(flows.data?.metrics.flows ?? []),
+    [flows.data],
+  );
 
   const drillTxns = useQuery({
     queryKey: ["drill", drillCategory?.id, start, end],
@@ -99,6 +135,39 @@ export default function SpendingPage() {
           {fmtPct(total ? essential / total : null, 0)})
         </p>
       </div>
+
+      <SectionCard
+        title="Spending flows"
+        subtitle="Drag nodes to rearrange. Values come from the same deterministic analytics as the tables below."
+        className="col-span-full"
+      >
+        <Tabs defaultValue="income-categories">
+          <TabsList>
+            <TabsTrigger value="income-categories">Income → Categories</TabsTrigger>
+            <TabsTrigger value="categories-merchants">Categories → Merchants</TabsTrigger>
+          </TabsList>
+          <TabsContent value="income-categories">
+            {incomeSankey.nodes.length === 0 ? (
+              <Alert variant="warning">{incomeSankey.caveats[0]}</Alert>
+            ) : (
+              <>
+                <Sankey graph={incomeSankey} />
+                <CaveatList caveats={incomeSankey.caveats} />
+              </>
+            )}
+          </TabsContent>
+          <TabsContent value="categories-merchants">
+            {merchantSankey.nodes.length === 0 ? (
+              <Alert variant="warning">{merchantSankey.caveats[0]}</Alert>
+            ) : (
+              <>
+                <Sankey graph={merchantSankey} />
+                <CaveatList caveats={[...merchantSankey.caveats, ...(flows.data?.caveats ?? [])]} />
+              </>
+            )}
+          </TabsContent>
+        </Tabs>
+      </SectionCard>
 
       <SectionCard
         title="Monthly expense trend by category"

@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 export default function LoginPage() {
   const { login, register } = useAuth();
   const navigate = useNavigate();
-  const [bootstrap, setBootstrap] = useState<boolean | null>(null);
+  const [bootstrap, setBootstrap] = useState<{ has_household: boolean; allow_open_registration: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -22,10 +22,12 @@ export default function LoginPage() {
 
   useEffect(() => {
     api
-      .get<{ has_household: boolean }>("/auth/bootstrap-status")
-      .then((r) => setBootstrap(!r.has_household))
-      .catch(() => setBootstrap(false));
+      .get<{ has_household: boolean; allow_open_registration: boolean }>("/auth/bootstrap-status")
+      .then(setBootstrap)
+      .catch(() => setBootstrap({ has_household: true, allow_open_registration: false }));
   }, []);
+
+  const setupEnabled = bootstrap === null || bootstrap.allow_open_registration || !bootstrap.has_household;
 
   const doLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,16 +74,16 @@ export default function LoginPage() {
             <CardDescription>
               {bootstrap === null
                 ? "Checking server…"
-                : bootstrap
-                  ? "Create your household's first account."
+                : bootstrap.has_household && setupEnabled
+                  ? "Sign in, or create your own household."
                   : "Sign in to your household."}
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Tabs defaultValue={bootstrap ? "register" : "login"}>
+            <Tabs defaultValue={setupEnabled ? "register" : "login"}>
               <TabsList className="grid w-full grid-cols-2">
                 <TabsTrigger value="login">Sign in</TabsTrigger>
-                <TabsTrigger value="register" disabled={bootstrap === false}>
+                <TabsTrigger value="register" disabled={!setupEnabled}>
                   First-time setup
                 </TabsTrigger>
               </TabsList>
@@ -103,6 +105,12 @@ export default function LoginPage() {
               </TabsContent>
               <TabsContent value="register">
                 <form onSubmit={doRegister} className="space-y-3 pt-2">
+                  {bootstrap?.has_household && (
+                    <p className="rounded-md bg-muted/60 p-2 text-xs text-muted-foreground">
+                      A household already exists on this server. Registering here creates a <b>new, separate
+                      household</b> with you as its owner.
+                    </p>
+                  )}
                   <div className="space-y-1">
                     <Label htmlFor="r-household">Household name</Label>
                     <Input id="r-household" value={householdName} onChange={(e) => setHouseholdName(e.target.value)} placeholder="The Smith Household" />

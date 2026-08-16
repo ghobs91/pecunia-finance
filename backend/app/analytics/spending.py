@@ -268,6 +268,72 @@ def _period_caveats(start: date, end: date, txn_count: int) -> list[str]:
     return caveats
 
 
+def spending_category_merchant_flows(
+    db: Session, household_id, *, start_date: date, end_date: date, limit: int = 200
+) -> dict:
+    """Spending flows between categories and merchants/payees.
+
+    One row per (category, merchant) pair with unsigned totals. Feeds the
+    Sankey visualizations on the Spending page (Category -> Merchant).
+    Transfers are excluded; splits attribute each portion to the
+    transaction's merchant.
+    """
+    if start_date > end_date:
+        start_date, end_date = end_date, start_date
+    included, excluded = scope_accounts(db, household_id)
+    txns = _expense_query(db, household_id, start_date, end_date, [a.id for a in included])
+    cats = _category_names(db, household_id)
+    mnames = _merchant_names(db, household_id)
+
+    flows: dict[tuple[str | None, str], dict] = {}
+    for txn in txns:
+        merchant_key = str(txn.merchant_id) if txn.merchant_id else f"payee:{txn.payee or 'unknown'}"
+        merchant_label = (
+            mnames.get(str(txn.merchant_id), "Unknown merchant")
+            if txn.merchant_id
+            else f"{txn.payee or 'unknown'} (uncategorized payee)"
+        )
+        for cat_id, amt in _effective_splits(db, txn):
+            key = (cat_id, merchant_key)
+            entry = flows.setdefault(key, {
+                "category_id": cat_id if cat_id != "uncategorized" else None,
+                "category_name": cats.get(cat_id, {}).get("name", "Uncategorized"),
+                "merchant_id": str(txn.merchant_id) if txn.merchant_id else None,
+                "merchant_name": merchant_label,
+                "total": 0.0,
+                "transaction_count": 0,
+            })
+            entry["total"] -= amt  # unsigned
+            entry["transaction_count"] += 1
+
+    rows = sorted(flows.values(), key=lambda r: r["total"], reverse=True)[:limit]
+    for row in rows:
+        row["total"] = money(row["total"])
+    grand = sum(r["total"] for r in rows)
+
+    return AnalyticResult(
+        name="spending_category_merchant_flows",
+        inputs={"start_date": start_date.isoformat(), "end_date": end_date.isoformat(), "limit": limit},
+        date_range={"start": start_date.isoformat(), "end": end_date.isoformat()},
+        included_accounts=[account_dict(a) for a in included],
+        excluded_accounts=excluded,
+        metrics={
+            "total_spending": money(grand),
+            "flows": rows,
+            "truncated": len(flows) > limit,
+        },
+        caveats=[
+            *_period_caveats(start_date, end_date, len(txns)),
+            "Only the top flows by total are returned; set a higher limit for the full set.",
+        ],
+        methodology=(
+            "Expense transactions are grouped by (category, merchant). Split "
+            "transactions attribute each split amount to the transaction's merchant. "
+            "Totals are unsigned; transfers are excluded."
+        ),
+    ).as_dict()
+
+
 def identify_spending_growth(
     db: Session, household_id, *, start_date: date, end_date: date, comparison_range: str = "previous_period"
 ) -> dict:

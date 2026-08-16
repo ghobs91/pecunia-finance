@@ -311,12 +311,12 @@ def test_recurring_detection_finds_subscription(db):
 
 
 def test_monthly_by_category_series(seeded_db):
-    db = seeded_db
     from datetime import date
 
     from dateutil.relativedelta import relativedelta
     from sqlalchemy import select
 
+    db = seeded_db
     end = date.today()
     start = (end - relativedelta(months=5)).replace(day=1)
     result = analytics.spending_monthly_by_category(db, db.scalar(select(Household)).id, start_date=start, end_date=end)
@@ -327,6 +327,34 @@ def test_monthly_by_category_series(seeded_db):
     sample = m["series"][0]
     assert any(k.startswith("cat:") for k in sample)
     assert sample["total"] > 0
+
+
+def test_category_merchant_flows(db):
+    hh = _household(db)
+    acct = _account(db, hh, "Checking", "checking")
+    groceries = Category(household_id=hh.id, name="Groceries")
+    dining = Category(household_id=hh.id, name="Dining")
+    db.add_all([groceries, dining])
+    db.flush()
+    safeway = Merchant(household_id=hh.id, name="Safeway", normalized_name="safeway")
+    bistro = Merchant(household_id=hh.id, name="Bistro", normalized_name="bistro")
+    db.add_all([safeway, bistro])
+    db.flush()
+
+    d = date(2026, 4, 3)
+    _txn(db, hh, acct, d, -120, category=groceries, merchant=safeway)
+    _txn(db, hh, acct, d, -80, category=groceries, merchant=safeway)
+    _txn(db, hh, acct, d, -45, category=dining, merchant=bistro)
+    db.commit()
+
+    result = analytics.spending_category_merchant_flows(db, hh.id, start_date=d, end_date=d)
+    flows = result["metrics"]["flows"]
+    assert result["metrics"]["total_spending"] == 245.0
+    by_pair = {(f["category_name"], f["merchant_name"]): f["total"] for f in flows}
+    assert by_pair[("Groceries", "Safeway")] == 200.0
+    assert by_pair[("Dining", "Bistro")] == 45.0
+    # Envelope intact.
+    assert result["methodology"] and result["date_range"]["start"] == d.isoformat()
 
 
 def test_cash_allocation_summary(db):

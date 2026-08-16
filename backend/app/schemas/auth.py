@@ -28,3 +28,4 @@ class LoginResponse(BaseModel):
 
 class BootstrapStatus(BaseModel):
     has_household: bool
+    allow_open_registration: bool

@@ -17,25 +17,45 @@ def test_bootstrap_registration_creates_owner(client, db):
     assert user.password_hash.startswith("$argon2")
 
 
-def test_second_registration_without_session_is_forbidden(client):
+def test_open_registration_creates_new_household(client, db):
+    """Default: anonymous users may create their own household."""
+    first = register_bootstrap(client, email="first@example.com")
+    client.post("/api/auth/logout")
+    resp = client.post("/api/auth/register", json={
+        "email": "second@example.com",
+        "password": "correct-horse-battery",
+        "display_name": "B",
+        "household_name": "Other Household",
+    })
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["user"]["role"] == "owner"
+    assert body["user"]["household_id"] != first["user"]["household_id"]
+    from app.models.entities import Household
+
+    assert db.query(Household).count() == 2
+    second = db.query(User).filter(User.email == "second@example.com").one()
+    assert str(second.household_id) == body["user"]["household_id"]
+
+
+def test_registration_closed_when_disabled(client, db, monkeypatch):
+    """With ALLOW_OPEN_REGISTRATION=false, anonymous registration is refused."""
+    from app.config import settings as s
+
+    monkeypatch.setattr(s, "allow_open_registration", False)
     register_bootstrap(client, email="first@example.com")
-    # A still-authenticated client may invite users...
+    client.post("/api/auth/logout")
     resp = client.post("/api/auth/register", json={
         "email": "second@example.com",
         "password": "correct-horse-battery",
         "display_name": "B",
         "household_name": "Other",
     })
-    assert resp.status_code == 201  # owner session -> invitation allowed
-    # ...but an anonymous client cannot register once a household exists.
-    client.post("/api/auth/logout")
-    resp2 = client.post("/api/auth/register", json={
-        "email": "third@example.com",
-        "password": "correct-horse-battery",
-        "display_name": "C",
-        "household_name": "Other",
-    })
-    assert resp2.status_code == 403
+    assert resp.status_code == 403
+    # Bootstrap-status reflects the setting.
+    status = client.get("/api/auth/bootstrap-status").json()
+    assert status["has_household"] is True
+    assert status["allow_open_registration"] is False
 
 
 def test_owner_can_invite_member(client, db):

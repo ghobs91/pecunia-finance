@@ -23,6 +23,7 @@ from app.analytics.spending import (
     identify_spending_growth,
     spending_by_category,
     spending_by_merchant,
+    spending_category_merchant_flows,
 )
 
 __all__ = [
@@ -44,5 +45,6 @@ __all__ = [
     "project_month_end_cash_balance",
     "spending_by_category",
     "spending_by_merchant",
+    "spending_category_merchant_flows",
     "spending_monthly_by_category",
 ]

@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     login_max_attempts: int = 5
     login_window_seconds: int = 900  # 15 minutes
 
+    # Open registration: anonymous users may create their own household.
+    # Set false to restrict to invited members only (owner invites).
+    allow_open_registration: bool = True
+
     # Local LLM
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.1"

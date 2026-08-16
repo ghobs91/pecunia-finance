@@ -86,6 +86,19 @@ def spending_by_merchant(
     )
 
 
+@router.get("/spending/category-merchant-flows")
+def category_merchant_flows(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    start: date = Query(...),
+    end: date = Query(...),
+    limit: int = Query(default=200, ge=1, le=2000),
+) -> dict:
+    return analytics.spending_category_merchant_flows(
+        db, user.household_id, start_date=start, end_date=end, limit=limit
+    )
+
+
 @router.get("/spending/monthly-by-category")
 def monthly_by_category(
     db: Session = Depends(get_db),

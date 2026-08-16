@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.logging_conf import get_logger
 from app.models.entities import Household, User
@@ -38,8 +39,13 @@ def _optional_user(request: Request, db: Session = Depends(get_db)) -> User | No
 
 @router.get("/bootstrap-status", response_model=BootstrapStatus)
 def bootstrap_status(db: Session = Depends(get_db)) -> BootstrapStatus:
+    from app.config import settings as s
+
     count = db.scalar(select(func.count()).select_from(Household)) or 0
-    return BootstrapStatus(has_household=count > 0)
+    return BootstrapStatus(
+        has_household=count > 0,
+        allow_open_registration=s.allow_open_registration,
+    )
 
 
 @router.post("/register", response_model=LoginResponse, status_code=201)
@@ -58,8 +64,9 @@ def register(
             raise HTTPException(403, "Only owners and members can invite users")
         household_id = current.household_id
         role = payload.role or "viewer"
-    elif household_count == 0:
-        # Bootstrap the first household with an owner.
+    elif household_count == 0 or settings.allow_open_registration:
+        # Bootstrap the first household, or (with open registration enabled)
+        # let a new user create their own household.
         household = Household(name=payload.household_name or "My Household")
         db.add(household)
         db.flush()

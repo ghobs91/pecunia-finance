@@ -1,5 +1,5 @@
 import * as React from "react";
-import { AlertTriangle, Info } from "lucide-react";
+import { AlertTriangle, ChevronRight, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export function Alert({
@@ -27,9 +27,9 @@ export function Alert({
   );
 }
 
-export function CaveatList({ caveats }: { caveats: string[] }) {
+export function CaveatList({ caveats, collapsible = false }: { caveats: string[]; collapsible?: boolean }) {
   if (!caveats || caveats.length === 0) return null;
-  return (
+  const items = (
     <div className="space-y-1">
       {caveats.map((c, i) => (
         <div key={i} className="text-xs text-muted-foreground">
@@ -37,5 +37,20 @@ export function CaveatList({ caveats }: { caveats: string[] }) {
         </div>
       ))}
     </div>
+  );
+  if (!collapsible) return items;
+  // Closed by default: these are "how to read this" notes, not findings. They
+  // stay in the DOM (so screen readers and tests still reach them) but stop
+  // pushing the actual numbers off the fold.
+  return (
+    <details className="group">
+      <summary className="cursor-pointer list-none text-2xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+        <span className="inline-flex items-center gap-1">
+          <ChevronRight className="h-3 w-3 transition-transform group-open:rotate-90" aria-hidden="true" />
+          How to read these alerts ({caveats.length})
+        </span>
+      </summary>
+      <div className="mt-1.5">{items}</div>
+    </details>
   );
 }

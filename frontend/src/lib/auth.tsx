@@ -1,12 +1,18 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
+import { clearApiCache, clearOfflineCaches } from "@/lib/pwa";
 import type { User } from "@/lib/types";
 
 interface AuthState {
   user: User | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
-  register: (payload: { email: string; password: string; display_name: string; household_name?: string }) => Promise<User>;
+  register: (payload: {
+    email: string;
+    password: string;
+    display_name: string;
+    household_name?: string;
+  }) => Promise<User>;
   logout: () => Promise<void>;
 }
 
@@ -26,6 +32,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const data = await api.post<{ user: User }>("/auth/login", { email, password });
+    // Shared device: the previous member's cached balances must not survive
+    // a different account signing in.
+    await clearApiCache();
     setUser(data.user);
     return data.user;
   }, []);
@@ -33,6 +42,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const register = useCallback(
     async (payload: { email: string; password: string; display_name: string; household_name?: string }) => {
       const data = await api.post<{ user: User }>("/auth/register", payload);
+      await clearApiCache();
       setUser(data.user);
       return data.user;
     },
@@ -43,15 +53,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await api.post("/auth/logout");
     } finally {
+      // Balances are on disk in the API cache; a sign-out must take them with it.
+      await clearOfflineCaches();
       setUser(null);
       window.location.href = "/login";
     }
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>
-      {children}
-    </AuthContext.Provider>
+    <AuthContext.Provider value={{ user, loading, login, register, logout }}>{children}</AuthContext.Provider>
   );
 }
 

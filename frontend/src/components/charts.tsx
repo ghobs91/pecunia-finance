@@ -116,14 +116,12 @@ export function TimeSeriesBar({
         <Tooltip
           contentStyle={tooltipStyle}
           cursor={{ fill: "hsl(var(--muted))", opacity: 0.25 }}
-          formatter={(value: number, name: string) => [
-            fmtMoney(value),
-            series.find((s) => s.key === name)?.label ?? name,
-          ]}
+          formatter={(value: number, name: string) => [fmtMoney(value), name]}
         />
         <Legend wrapperStyle={{ fontSize: 12 }} />
+        {/* `name` drives the legend and tooltip: a raw series key would leak category ids. */}
         {series.map((s) => (
-          <Bar key={s.key} dataKey={s.key} name={s.key} stackId={stacked ? "stack" : undefined} fill={s.color} radius={stacked ? [2, 2, 0, 0] : [4, 4, 0, 0]} />
+          <Bar key={s.key} dataKey={s.key} name={s.label} stackId={stacked ? "stack" : undefined} fill={s.color} radius={stacked ? [2, 2, 0, 0] : [4, 4, 0, 0]} />
         ))}
       </BarChart>
     </ResponsiveContainer>

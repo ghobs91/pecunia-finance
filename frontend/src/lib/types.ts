@@ -42,6 +42,8 @@ export interface Institution {
   name: string;
   website: string | null;
   connector_type: string;
+  /** Set for a bank discovered by a multi-institution connector; null for the credential holder. */
+  parent_institution_id: string | null;
   is_active: boolean;
 }
 
@@ -50,6 +52,8 @@ export interface ConnectorStatus {
   connector: string;
   configured: boolean;
   supported: boolean;
+  /** Which credential is stored: a claimed access URL (current) or a legacy setup token. */
+  credential?: "access_url" | "setup_token" | "unreadable" | null;
   last_sync: {
     id: string;
     source_type: string;
@@ -67,17 +71,28 @@ export interface SyncSummary {
   provider_errors: string[];
   source_accounts_found: number;
   accounts_synced: number;
+  accounts_created: {
+    account_id: string;
+    name: string;
+    source_id: string;
+    inferred_type: string;
+    balance: string | null;
+    balance_date: string | null;
+  }[];
   transactions_imported: number;
   transactions_duplicate: number;
   transaction_errors: number;
   balances_updated: number;
-  unmatched_source_accounts: {
-    source_id: string;
+  accounts_reassigned: {
+    account_id: string;
     name: string;
-    currency: string;
-    balance: string | null;
-    balance_date: string | null;
-    transaction_count: number;
+    institution_id: string;
+    institution_name: string;
+  }[];
+  unmatched_source_accounts: {
+    source_id: string | null;
+    name: string;
+    reason: string;
   }[];
 }
 
@@ -95,6 +110,7 @@ export interface Transaction {
   category_id: string | null;
   category_name: string | null;
   category_source: string;
+  split_count: number;
   is_transfer: boolean;
   status: string;
   is_recurring: boolean;
@@ -104,6 +120,120 @@ export interface Transaction {
 }
 
 /** The deterministic analytics envelope returned by every /api/analytics endpoint. */
+export interface Split {
+  category_id: string | null;
+  amount: number;
+  notes?: string | null;
+}
+
+export interface CategorizationRule {
+  id: string;
+  household_id: string;
+  merchant_id: string | null;
+  description_pattern: string | null;
+  category_id: string;
+  category_name: string | null;
+  priority: number;
+  is_active: boolean;
+  created_at: string | null;
+  match_count: number;
+}
+
+export interface RulePreview {
+  pattern: string;
+  matches: number;
+  examples: {
+    transaction_id: string;
+    posted_date: string;
+    payee: string;
+    amount: number;
+    category_id: string | null;
+  }[];
+}
+
+export interface RuleApplyResult {
+  evaluated: number;
+  matched: number;
+  dry_run: boolean;
+  sample: {
+    transaction_id: string;
+    posted_date: string;
+    payee: string | null;
+    amount: number;
+    category: string;
+    rule: string | null;
+  }[];
+  per_rule: Record<string, number>;
+}
+
+export interface RecurringCandidate {
+  account_id: string | null;
+  merchant_id: string | null;
+  name: string;
+  distinct_months: number;
+  transaction_count: number;
+  average_amount: number | null;
+  last_date: string | null;
+  suggested_frequency: string | null;
+  latest_transactions: { id: string; date: string; amount: number }[];
+}
+
+export interface RecurringRule {
+  id: string;
+  account_id: string | null;
+  account_name: string | null;
+  merchant_id: string | null;
+  category_id: string | null;
+  category_name: string | null;
+  description_pattern: string | null;
+  expected_amount: number | null;
+  amount_tolerance: number;
+  frequency: string;
+  day_of_month: number | null;
+  confidence: number;
+  last_matched_date: string | null;
+  next_expected_date: string | null;
+  is_active: boolean;
+  source: string;
+  status: string | null;
+}
+
+export interface RecurringOverview {
+  candidates: RecurringCandidate[];
+  rules: RecurringRule[];
+  dismissed_count: number;
+}
+
+export interface ManagedMerchant {
+  id: string;
+  name: string;
+  default_category_id: string | null;
+  category_name: string | null;
+  exclude_from_reports: boolean;
+  transaction_count: number;
+}
+
+export interface AlertItem {
+  key: string;
+  kind: string;
+  severity: "high" | "medium" | "low";
+  title: string;
+  detail: string;
+  amount: number | null;
+  date: string | null;
+  route: string;
+  evidence: Record<string, unknown>;
+}
+
+export interface AlertsResponse extends AnalyticResult {
+  metrics: {
+    alerts: AlertItem[];
+    counts: { high: number; medium: number; low: number };
+    total: number;
+    kinds: string[];
+  };
+}
+
 export interface AnalyticResult {
   name: string;
   inputs: Record<string, unknown>;
@@ -125,15 +255,118 @@ export interface AccountRef {
 
 export interface OverviewResponse {
   period: { start: string; end: string };
+  /** Date the balances in this payload belong to: the range end, capped at today. */
+  as_of: string;
+  balances_are_historical: boolean;
+  /** Headline: cash + investments + retirement + property equity. */
+  total_assets: TotalAssets;
   net_worth: { net_worth: number | null; assets: number | null; liabilities: number | null };
   cash_available: number | null;
   investment_value: number | null;
   liabilities: number | null;
-  cash_flow: { income: number; expenses: number; net_cash_flow: number; transaction_count: number; is_complete_period: boolean };
+  cash_flow: {
+    income: number;
+    expenses: number;
+    net_cash_flow: number;
+    transaction_count: number;
+    is_complete_period: boolean;
+    /** Earliest/latest posted transaction on record for the household. */
+    coverage_start: string | null;
+    coverage_end: string | null;
+    /** Months in the requested range vs months that actually contain transactions. */
+    months_in_range: number;
+    months_with_data: number;
+    /** Months containing income, and the first date income appears at all. */
+    months_with_income: number;
+    income_starts: string | null;
+    missing_months: string[];
+  };
   savings_rate: { savings_rate: number | null; income: number; expenses: number; net_cash_flow: number };
   data_freshness: { overall_quality: string; latest_import_at: string | null; issues: string[] };
   methodology: Record<string, string>;
   caveats: string[];
+}
+
+export interface AssetBreakdownRow {
+  key: string;
+  label: string;
+  value: number;
+}
+
+export interface PropertySummary {
+  property_id: string;
+  name: string;
+  market_value: number | null;
+  mortgage_balance: number | null;
+  equity: number | null;
+  market_value_as_of: string | null;
+  market_value_source: string | null;
+  mortgage_linked: boolean;
+}
+
+export interface TotalAssets {
+  total_assets: number;
+  cash: number;
+  investments: number;
+  retirement: number;
+  other_assets: number;
+  property_equity: number;
+  property_value: number;
+  mortgage_balance: number;
+  other_liabilities: number;
+  net_worth: number;
+  property_count: number;
+  valued_property_count: number;
+  breakdown: AssetBreakdownRow[];
+  properties: PropertySummary[];
+}
+
+export interface Property {
+  id: string;
+  name: string;
+  address: string;
+  address_line1: string;
+  address_line2: string | null;
+  city: string;
+  state: string;
+  postal_code: string;
+  country: string;
+  apn: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  market_value: number | null;
+  market_value_source: string | null;
+  market_value_as_of: string | null;
+  mortgage_account_id: string | null;
+  mortgage_account_name: string | null;
+  mortgage_balance: number | null;
+  equity: number | null;
+  last_synced_at: string | null;
+  last_sync_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RealtyConfig {
+  configured: boolean;
+  api_key_present: boolean;
+  zillow_base_url: string;
+  redfin_base_url: string;
+  usable_for_valuation: boolean;
+}
+
+export interface RealtyProviderCheck {
+  provider: string;
+  path: string;
+  ok: boolean;
+  status_code: number | null;
+  message: string | null;
+}
+
+export interface RealtyCheck {
+  key_ok: boolean;
+  providers: RealtyProviderCheck[];
+  summary: string;
 }
 
 export interface SpendingCategoryRow {
@@ -152,6 +385,48 @@ export interface SpendingMerchantRow {
   total: number;
   transaction_count: number;
   share_of_spending: number | null;
+}
+
+export interface Budget {
+  id: string;
+  name: string;
+  category_id: string | null;
+  category_name: string | null;
+  amount: number;
+  period: string;
+  is_active: boolean;
+  notes: string | null;
+}
+
+export interface BudgetStatusRow {
+  budget_id: string;
+  category_id: string | null;
+  name: string;
+  amount: number;
+  spent: number;
+  remaining: number;
+  percent_used: number | null;
+  pace: number;
+  pace_delta: number;
+  projected_spend: number;
+  status: "over" | "watch" | "on_track";
+  is_overall: boolean;
+}
+
+export interface BudgetStatus {
+  month: string;
+  is_current_month: boolean;
+  days_in_month: number;
+  days_elapsed: number;
+  budgets: BudgetStatusRow[];
+  total_spending: number;
+  budgeted_amount: number;
+  spent_against_budgets: number;
+  unbudgeted: { category_id: string | null; name: string; spent: number }[];
+  unbudgeted_spending: number;
+  over_count: number;
+  watch_count: number;
+  has_overall_budget: boolean;
 }
 
 export interface SpendingResponse {
@@ -177,6 +452,7 @@ export interface CashPlanningResponse {
 export interface InvestmentsResponse {
   allocation: AnalyticResult;
   drift: AnalyticResult;
+  performance: AnalyticResult;
   data_quality: AnalyticResult;
   methodology: Record<string, string>;
   caveats: string[];
@@ -190,14 +466,81 @@ export interface Policy {
   notes: string | null;
 }
 
+export type Role = "owner" | "member" | "viewer";
+
+export interface Member {
+  id: string;
+  email: string;
+  display_name: string;
+  role: Role;
+  is_active: boolean;
+  created_at: string | null;
+  last_login_at: string | null;
+}
+
+export interface HouseholdSummary {
+  id: string;
+  name: string;
+  currency: string;
+  timezone: string;
+  member_count: number;
+  account_count: number;
+}
+
 export interface Goal {
   id: string;
   name: string;
   goal_type: string;
   target_amount: number | null;
   target_date: string | null;
+  account_id: string | null;
+  account_name: string | null;
   notes: string | null;
   status: string;
+}
+
+export interface GoalProgress {
+  goal_id: string;
+  name: string;
+  goal_type: string;
+  status: string;
+  state:
+    | "reached"
+    | "on_track"
+    | "behind"
+    | "overdue"
+    | "no_deadline"
+    | "no_target"
+    | "not_linked"
+    | "achieved"
+    | "archived"
+    | "paused";
+  target_amount: number | null;
+  target_date: string | null;
+  account_id: string | null;
+  account_name: string | null;
+  current_amount: number | null;
+  remaining_amount: number | null;
+  progress: number | null;
+  months_left: number | null;
+  required_monthly: number | null;
+  average_monthly_saving: number | null;
+  projected_completion: string | null;
+}
+
+export interface GoalProgressResponse extends AnalyticResult {
+  metrics: {
+    goals: GoalProgress[];
+    goal_count: number;
+    active_count: number;
+    reached_count: number;
+    behind_count: number;
+    overdue_count: number;
+    unlinked_count: number;
+    required_monthly_total: number;
+    target_total: number;
+    current_total: number;
+  };
 }
 
 export interface AllocationTarget {
@@ -278,4 +621,48 @@ export interface ConversationMessage {
   content: string;
   tool_calls: { name: string }[] | null;
   created_at: string;
+}
+
+/** Where the analyst's answers come from. Configured per installation, not per household. */
+export interface ModelConfigView {
+  provider: string;
+  base_url: string;
+  model: string;
+  temperature: number;
+  timeout_seconds: number;
+  source: string;
+  has_api_key: boolean;
+}
+
+export interface ModelEndpoint {
+  id: string;
+  name: string;
+  provider: string;
+  base_url: string;
+  model: string;
+  temperature: number;
+  timeout_seconds: number;
+  is_active: boolean;
+  has_api_key: boolean;
+}
+
+export interface ModelSettings {
+  mock_mode: boolean;
+  active: (ModelEndpoint & { masked?: boolean }) | null;
+  config: ModelConfigView;
+  endpoints: ModelEndpoint[];
+  providers: { id: string; label: string; hint: string }[];
+  env_default: ModelConfigView;
+}
+
+export interface ModelDiscovery {
+  base_url: string;
+  models: string[];
+}
+
+export interface ModelTestResult {
+  ok: boolean;
+  latency_ms: number | null;
+  reply: string | null;
+  error: string | null;
 }

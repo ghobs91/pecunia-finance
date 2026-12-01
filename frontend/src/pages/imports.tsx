@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, uploadCsv, type CsvParseResponse } from "@/lib/api";
 import { SectionCard } from "@/components/stat-card";
@@ -9,8 +9,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { fmtMoney } from "@/lib/format";
+import { fmtDate, fmtMoney, fmtMonth } from "@/lib/format";
+import { resolvePreset } from "@/lib/dates";
 import type { Account, ImportBatchOut, ImportMapping, ImportPreviewResponse } from "@/lib/types";
+import { PageHeader } from "@/components/page-header";
 
 const FIELD_LABELS: Record<string, string> = {
   date: "Date (required)",
@@ -54,12 +56,51 @@ export default function ImportsPage() {
   const [result, setResult] = useState<ImportBatchOut | null>(null);
 
   const accounts = useQuery({ queryKey: ["accounts"], queryFn: () => api.get<Account[]>("/accounts") });
-  const mappings = useQuery({ queryKey: ["import-mappings"], queryFn: () => api.get<ImportMapping[]>("/imports/mappings") });
-  const batches = useQuery({ queryKey: ["import-batches"], queryFn: () => api.get<ImportBatchOut[]>("/imports/batches") });
+  const mappings = useQuery({
+    queryKey: ["import-mappings"],
+    queryFn: () => api.get<ImportMapping[]>("/imports/mappings"),
+  });
+  const batches = useQuery({
+    queryKey: ["import-batches"],
+    queryFn: () => api.get<ImportBatchOut[]>("/imports/batches"),
+  });
+
+  // What history do we actually have? Connectors serve a limited lookback, so
+  // earlier months must be filled by statement imports.
+  const trailing = resolvePreset("last_12_months");
+  const coverage = useQuery({
+    queryKey: ["import-coverage", trailing.start, trailing.end],
+    queryFn: () =>
+      api.get<{
+        metrics: {
+          coverage_start: string | null;
+          months_in_range: number;
+          months_with_data: number;
+          missing_months: string[];
+        };
+      }>(`/analytics/cash-flow?start=${trailing.start}&end=${trailing.end}`),
+  });
+  const coverageMonths = coverage.data?.metrics;
+  const missingMonths = coverageMonths?.missing_months ?? [];
+
+  // A systematic parse failure (new bank dialect) shows up as the same reason
+  // on every row; surface it instead of a wall of identical "error" badges.
+  const errorReasons = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of preview?.rows ?? []) {
+      if (row.status !== "error" || !row.error) continue;
+      const reason = row.error.replace(/^Row \d+:\s*/, "");
+      counts.set(reason, (counts.get(reason) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [preview]);
 
   const commit = useMutation({
-    mutationFn: (payload: { rows: Record<string, string>[]; config: Record<string, unknown>; file_name: string | null }) =>
-      api.post<ImportBatchOut>("/imports/commit", payload),
+    mutationFn: (payload: {
+      rows: Record<string, string>[];
+      config: Record<string, unknown>;
+      file_name: string | null;
+    }) => api.post<ImportBatchOut>("/imports/commit", payload),
     onSuccess: (batch) => {
       setResult(batch);
       setStep("done");
@@ -134,27 +175,49 @@ export default function ImportsPage() {
 
   return (
     <>
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">Import transactions</h1>
-        <p className="text-sm text-muted-foreground">
-          Guided CSV import: upload → map columns → preview → commit. Imports are idempotent; duplicates are detected
-          and skipped.
-        </p>
-      </div>
+      <PageHeader
+        section="Activity"
+        title="Import transactions"
+        description={
+          <>
+            Guided CSV import: upload → map columns → preview → commit. Imports are idempotent; duplicates are
+            detected and skipped.
+          </>
+        }
+      />
 
       <div className="flex gap-2 text-sm">
         {(["upload", "map", "preview", "done"] as const).map((s, i) => (
           <div key={s} className="flex items-center gap-2">
-            <Badge variant={step === s ? "default" : "secondary"}>{(i + 1)}. {s}</Badge>
+            <Badge variant={step === s ? "default" : "secondary"}>
+              {i + 1}. {s}
+            </Badge>
           </div>
         ))}
       </div>
 
       {error && <Alert variant="warning">{error}</Alert>}
 
+      {missingMonths.length > 0 && (
+        <Alert variant="warning">
+          <span>
+            Imported history starts {fmtDate(coverageMonths?.coverage_start)}, so {missingMonths.length} of
+            the last 12 months have no transactions:{" "}
+            {missingMonths.map((key) => fmtMonth(`${key}-01`)).join(", ")}.
+          </span>{" "}
+          <span className="text-xs">
+            Connectors only serve a limited lookback — export those months from your bank and import them
+            below so year-to-date income and spending include them.
+          </span>
+        </Alert>
+      )}
+
       {step === "upload" && (
         <div className="grid gap-4 lg:grid-cols-2">
-          <SectionCard title="Upload a CSV" subtitle="Banks and credit cards export CSV via their web portals. Max 25 MB.">
+          <SectionCard
+            title="Upload a CSV"
+            subtitle="Banks and credit cards export CSV via their web portals. Max 25 MB."
+          >
             <input
               ref={fileInput}
               type="file"
@@ -164,8 +227,8 @@ export default function ImportsPage() {
             />
             <Button onClick={() => fileInput.current?.click()}>Choose CSV file</Button>
             <p className="mt-3 text-xs text-muted-foreground">
-              Supported: one signed Amount column, or separate Debit and Credit columns. Dates auto-detected or
-              explicitly configured. A mapping preview is shown before anything is written.
+              Supported: one signed Amount column, or separate Debit and Credit columns. Dates auto-detected
+              or explicitly configured. A mapping preview is shown before anything is written.
             </p>
           </SectionCard>
           <SectionCard title="Or start from an example">
@@ -177,10 +240,14 @@ export default function ImportsPage() {
                 <div className="space-y-1">
                   <Label>Saved mappings</Label>
                   <Select onValueChange={loadMapping}>
-                    <SelectTrigger><SelectValue placeholder="Apply a saved mapping" /></SelectTrigger>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Apply a saved mapping" />
+                    </SelectTrigger>
                     <SelectContent>
                       {(mappings.data ?? []).map((m) => (
-                        <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>
+                        <SelectItem key={m.id} value={m.id}>
+                          {m.name}
+                        </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
@@ -192,7 +259,10 @@ export default function ImportsPage() {
       )}
 
       {step === "map" && parsed && (
-        <SectionCard title="Map columns" subtitle={`${parsed.file_name} · ${parsed.total_rows} data rows · delimiter "${parsed.delimiter}"`}>
+        <SectionCard
+          title="Map columns"
+          subtitle={`${parsed.file_name} · ${parsed.total_rows} data rows · delimiter "${parsed.delimiter}"`}
+        >
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="space-y-3">
               {Object.entries(FIELD_LABELS).map(([field, label]) => (
@@ -202,11 +272,15 @@ export default function ImportsPage() {
                     value={mapping[field] ?? "__none__"}
                     onValueChange={(v) => setMapping((m) => ({ ...m, [field]: v === "__none__" ? null : v }))}
                   >
-                    <SelectTrigger><SelectValue placeholder="(not mapped)" /></SelectTrigger>
+                    <SelectTrigger>
+                      <SelectValue placeholder="(not mapped)" />
+                    </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="__none__">(not mapped)</SelectItem>
                       {parsed.headers.map((h) => (
-                        <SelectItem key={h} value={h}>{h}</SelectItem>
+                        <SelectItem key={h} value={h}>
+                          {h}
+                        </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
@@ -217,18 +291,29 @@ export default function ImportsPage() {
               <div className="space-y-1">
                 <Label>Target account (required)</Label>
                 <Select value={accountId} onValueChange={setAccountId}>
-                  <SelectTrigger><SelectValue placeholder="Choose account" /></SelectTrigger>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Choose account" />
+                  </SelectTrigger>
                   <SelectContent>
-                    {(accounts.data ?? []).filter((a) => a.is_active).map((a) => (
-                      <SelectItem key={a.id} value={a.id}>{a.masked_number || a.name}</SelectItem>
-                    ))}
+                    {(accounts.data ?? [])
+                      .filter((a) => a.is_active)
+                      .map((a) => (
+                        <SelectItem key={a.id} value={a.id}>
+                          {a.masked_number || a.name}
+                        </SelectItem>
+                      ))}
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1">
                 <Label>Amount convention</Label>
-                <Select value={amountMode} onValueChange={(v) => setAmountMode(v as "signed" | "debit_credit")}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                <Select
+                  value={amountMode}
+                  onValueChange={(v) => setAmountMode(v as "signed" | "debit_credit")}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="signed">Single signed amount</SelectItem>
                     <SelectItem value="debit_credit">Separate debit / credit</SelectItem>
@@ -238,32 +323,52 @@ export default function ImportsPage() {
               <div className="space-y-1">
                 <Label>Date format</Label>
                 <Select value={dateFormat} onValueChange={setDateFormat}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
                     {DATE_FORMATS.map((f) => (
-                      <SelectItem key={f.value} value={f.value}>{f.label}</SelectItem>
+                      <SelectItem key={f.value} value={f.value}>
+                        {f.label}
+                      </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </div>
               <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={invertAmounts} onChange={(e) => setInvertAmounts(e.target.checked)} />
+                <input
+                  type="checkbox"
+                  checked={invertAmounts}
+                  onChange={(e) => setInvertAmounts(e.target.checked)}
+                />
                 Invert amounts (flip signs)
               </label>
               {amountMode === "debit_credit" && (
                 <label className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" checked={debitNegative} onChange={(e) => setDebitNegative(e.target.checked)} />
+                  <input
+                    type="checkbox"
+                    checked={debitNegative}
+                    onChange={(e) => setDebitNegative(e.target.checked)}
+                  />
                   Debits are expenses (negative)
                 </label>
               )}
               <div className="flex gap-2">
-                <Input placeholder="Mapping name (optional)" value={mappingName} onChange={(e) => setMappingName(e.target.value)} />
-                <Button variant="outline" onClick={() => void saveMapping()}>Save mapping</Button>
+                <Input
+                  placeholder="Mapping name (optional)"
+                  value={mappingName}
+                  onChange={(e) => setMappingName(e.target.value)}
+                />
+                <Button variant="outline" onClick={() => void saveMapping()}>
+                  Save mapping
+                </Button>
               </div>
             </div>
           </div>
           <div className="mt-4 flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setStep("upload")}>Back</Button>
+            <Button variant="outline" onClick={() => setStep("upload")}>
+              Back
+            </Button>
             <Button onClick={() => void runPreview()}>Preview parsed rows</Button>
           </div>
         </SectionCard>
@@ -279,6 +384,17 @@ export default function ImportsPage() {
             <Badge variant="warning">{preview.duplicate_count} duplicates (will be skipped)</Badge>
             <Badge variant="negative">{preview.error_count} errors (will be skipped)</Badge>
           </div>
+          {errorReasons.length > 0 && (
+            <Alert variant="warning">
+              {errorReasons.length === 1
+                ? "Every error has the same cause — "
+                : "Rows failed for these reasons — "}
+              {errorReasons
+                .map(([reason, count]) => `${reason} (${count} row${count === 1 ? "" : "s"})`)
+                .join("; ")}
+              . Check the column mapping and amount convention above before importing.
+            </Alert>
+          )}
           <Table>
             <TableHeader>
               <TableRow>
@@ -291,20 +407,45 @@ export default function ImportsPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {preview.rows.slice(0, 100).map((r) => (
-                <TableRow key={r.row_number} className={r.status === "duplicate" ? "opacity-60" : undefined}>
-                  <TableCell>{r.row_number}</TableCell>
-                  <TableCell>
-                    <Badge variant={r.status === "new" ? "positive" : r.status === "duplicate" ? "warning" : "negative"}>{r.status}</Badge>
-                  </TableCell>
-                  <TableCell>{r.posted_date ?? "—"}</TableCell>
-                  <TableCell>{r.payee ?? "—"}</TableCell>
-                  <TableCell className="max-w-[240px] truncate text-muted-foreground">{r.description ?? "—"}</TableCell>
-                  <TableCell className={`text-right tabular-nums ${Number(r.amount) < 0 ? "text-negative" : "text-positive"}`}>
-                    {r.amount ? fmtMoney(Number(r.amount)) : "—"}
-                  </TableCell>
-                </TableRow>
-              ))}
+              {preview.rows.slice(0, 100).map((r) =>
+                r.status === "error" ? (
+                  <TableRow key={r.row_number}>
+                    <TableCell>{r.row_number}</TableCell>
+                    <TableCell>
+                      <Badge variant="negative">error</Badge>
+                    </TableCell>
+                    <TableCell colSpan={4} className="text-negative">
+                      {r.error ?? "This row could not be parsed."}
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  <TableRow
+                    key={r.row_number}
+                    className={r.status === "duplicate" ? "opacity-60" : undefined}
+                  >
+                    <TableCell>{r.row_number}</TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={
+                          r.status === "new" ? "positive" : r.status === "duplicate" ? "warning" : "negative"
+                        }
+                      >
+                        {r.status}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>{r.posted_date ?? "—"}</TableCell>
+                    <TableCell>{r.payee ?? "—"}</TableCell>
+                    <TableCell className="max-w-[240px] truncate text-muted-foreground">
+                      {r.description ?? "—"}
+                    </TableCell>
+                    <TableCell
+                      className={`text-right tabular-nums ${Number(r.amount) < 0 ? "text-negative" : "text-positive"}`}
+                    >
+                      {r.amount ? fmtMoney(Number(r.amount)) : "—"}
+                    </TableCell>
+                  </TableRow>
+                ),
+              )}
               {preview.total_rows > 100 && (
                 <TableRow>
                   <TableCell colSpan={6} className="text-center text-muted-foreground">
@@ -315,7 +456,9 @@ export default function ImportsPage() {
             </TableBody>
           </Table>
           <div className="mt-4 flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setStep("map")}>Back</Button>
+            <Button variant="outline" onClick={() => setStep("map")}>
+              Back
+            </Button>
             <Button
               disabled={preview.new_count === 0 || commit.isPending}
               onClick={() => commit.mutate({ rows, config: config(), file_name: parsed.file_name })}
@@ -332,14 +475,25 @@ export default function ImportsPage() {
             Import complete: {result.rows_imported} imported, {result.rows_duplicate} duplicates skipped,{" "}
             {result.rows_error} errors. The batch is recorded for auditability — you can roll it back below.
           </Alert>
-          <Button variant="outline" onClick={() => { setStep("upload"); setParsed(null); setPreview(null); setResult(null); }}>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setStep("upload");
+              setParsed(null);
+              setPreview(null);
+              setResult(null);
+            }}
+          >
             Import another file
           </Button>
         </>
       )}
 
       {(batches.data ?? []).length > 0 && (
-        <SectionCard title="Recent import batches" subtitle="Raw rows are retained for audit; rollback removes the imported transactions.">
+        <SectionCard
+          title="Recent import batches"
+          subtitle="Raw rows are retained for audit; rollback removes the imported transactions."
+        >
           <Table>
             <TableHeader>
               <TableRow>

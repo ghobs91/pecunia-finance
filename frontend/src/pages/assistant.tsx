@@ -1,17 +1,22 @@
 import { useEffect, useRef, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { SectionCard } from "@/components/stat-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { ChatResponse } from "@/lib/types";
+import type { ChatResponse, ModelSettings } from "@/lib/types";
+import { PageHeader } from "@/components/page-header";
 
 export default function AssistantPage() {
   const [messages, setMessages] = useState<{ role: "user" | "assistant"; content: string }[]>([]);
   const [input, setInput] = useState("");
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [llmStatus, setLlmStatus] = useState<{ reachable: boolean; detail?: string } | null>(null);
+  const { data: model } = useQuery({
+    queryKey: ["model-settings"],
+    queryFn: () => api.get<ModelSettings>("/llm/settings"),
+  });
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -44,22 +49,34 @@ export default function AssistantPage() {
 
   return (
     <>
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">Financial analyst</h1>
-        <p className="text-sm text-muted-foreground">
-          Local LLM (Ollama) with read-only tool access to the deterministic analytics. It cannot change data or act
+      <PageHeader
+        section="Tools"
+        title="Financial analyst"
+        description={
+          <>
+          Your own model with read-only tool access to the deterministic analytics. It cannot change data or act
           on accounts.{" "}
+          {model &&
+            (model.mock_mode ? (
+              <span className="text-muted-foreground">Mock mode: canned answers, no model is called.</span>
+            ) : (
+              <span>
+                Answering with <span className="font-medium">{model.config.model}</span> at{" "}
+                {model.config.base_url}.
+              </span>
+            ))}{" "}
           {llmStatus &&
             (llmStatus.reachable ? (
-              <span className="text-positive">Ollama reachable.</span>
+              <span className="text-positive">Server reachable.</span>
             ) : (
               <span className="text-negative">
-                Ollama not reachable{llmStatus.detail ? ` (${llmStatus.detail})` : ""} — start it and pull a model
-                (e.g. ollama pull llama3.1).
+                Server not reachable{llmStatus.detail ? ` (${llmStatus.detail})` : ""} — start it in Settings → AI
+                model.
               </span>
             ))}
-        </p>
-      </div>
+          </>
+        }
+      />
 
       <div className="grid gap-4 lg:grid-cols-3">
         <SectionCard title="Chat" className="lg:col-span-2">

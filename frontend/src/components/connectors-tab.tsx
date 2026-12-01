@@ -7,47 +7,71 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { fmtMoney } from "@/lib/format";
-import type { Account, ConnectorStatus, Institution, SyncSummary } from "@/lib/types";
+import type { ConnectorStatus, Institution, SyncSummary } from "@/lib/types";
 
 /**
  * SimpleFIN connector setup.
  *
- * The setup token is sent to the backend once, encrypted at rest, and
- * never returned. Syncs are read-only pulls; nothing is written to the
+ * A SimpleFIN setup token is single-use: the backend claims it immediately,
+ * keeps only the access URL it returns (encrypted at rest, never returned to
+ * this client), and flips the institution to the simplefin connector. An
+ * already-claimed access URL can be pasted instead, which is how you reuse a
+ * bridge connection across apps.
+ *
+ * Accounts are created automatically from the connector on sync — no manual
+ * account entry. Syncs are read-only pulls; nothing is written to the
  * financial institution.
  */
 export function ConnectorsTab() {
   const queryClient = useQueryClient();
-  const [token, setToken] = useState("");
+  const [tokens, setTokens] = useState<Record<string, string>>({});
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState("");
   const [syncResult, setSyncResult] = useState<SyncSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [linkSelections, setLinkSelections] = useState<Record<string, string>>({});
 
   const institutions = useQuery({ queryKey: ["institutions"], queryFn: () => api.get<Institution[]>("/institutions") });
-  const accounts = useQuery({ queryKey: ["accounts"], queryFn: () => api.get<Account[]>("/accounts") });
+
+  // Only the credential-holding connection is configured or synced here. The
+  // banks a multi-bank bridge reports get their own institution rows (accounts
+  // point at those, so each account shows its real bank) but no credentials.
+  const connections = (institutions.data ?? []).filter((inst) => !inst.parent_institution_id);
 
   const statuses = useQuery({
     queryKey: ["connector-statuses"],
     queryFn: async () => {
-      const list = institutions.data ?? [];
       const results = await Promise.all(
-        list.map((inst) => api.get<ConnectorStatus>(`/institutions/${inst.id}/connector-status`)),
+        connections.map((inst) => api.get<ConnectorStatus>(`/institutions/${inst.id}/connector-status`)),
       );
-      return Object.fromEntries(list.map((inst, i) => [inst.id, results[i]]));
+      return Object.fromEntries(connections.map((inst, i) => [inst.id, results[i]]));
     },
-    enabled: (institutions.data?.length ?? 0) > 0,
+    enabled: connections.length > 0,
+  });
+
+  const renameInstitution = useMutation({
+    mutationFn: ({ institutionId, name }: { institutionId: string; name: string }) =>
+      api.patch(`/institutions/${institutionId}`, { name }),
+    onSuccess: () => {
+      setRenamingId(null);
+      setError(null);
+      void queryClient.invalidateQueries({ queryKey: ["institutions"] });
+      void queryClient.invalidateQueries({ queryKey: ["accounts"] });
+    },
+    onError: (e) => setError(String(e)),
   });
 
   const saveConfig = useMutation({
     mutationFn: ({ institutionId, setupToken }: { institutionId: string; setupToken: string }) =>
-      api.put(`/institutions/${institutionId}/connector-config`, { setup_token: setupToken }),
-    onSuccess: () => {
-      setToken("");
+      api.put<{ configured: boolean; connector: string; claimed: boolean }>(
+        `/institutions/${institutionId}/connector-config`,
+        { setup_token: setupToken },
+      ),
+    onSuccess: (_result, { institutionId }) => {
+      setTokens((current) => ({ ...current, [institutionId]: "" }));
       setError(null);
       void queryClient.invalidateQueries({ queryKey: ["connector-statuses"] });
+      void queryClient.invalidateQueries({ queryKey: ["institutions"] });
     },
     onError: (e) => setError(String(e)),
   });
@@ -68,64 +92,144 @@ export function ConnectorsTab() {
 
   const removeConfig = useMutation({
     mutationFn: (institutionId: string) => api.del(`/institutions/${institutionId}/connector-config`),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["connector-statuses"] }),
-  });
-
-  const linkAccount = useMutation({
-    mutationFn: ({ accountId, sourceId }: { accountId: string; sourceId: string }) =>
-      api.patch(`/accounts/${accountId}`, { source_account_id: sourceId }),
     onSuccess: () => {
-      setSyncResult(null);
-      void queryClient.invalidateQueries({ queryKey: ["accounts"] });
+      void queryClient.invalidateQueries({ queryKey: ["connector-statuses"] });
+      void queryClient.invalidateQueries({ queryKey: ["institutions"] });
     },
   });
 
-  const institutionsForConnector = (institutions.data ?? []).filter((i) => i.connector_type !== "csv");
+  // Every institution is listed: connecting SimpleFIN to an institution created
+  // for CSV imports is normal (same bank, same accounts), and the save flips its
+  // connector type. Filtering to non-csv institutions made this panel invisible.
+  const institutionList = connections;
 
   return (
     <div className="space-y-4">
       {error && <Alert variant="warning">{error}</Alert>}
 
-      {institutionsForConnector.length === 0 && (
+      {institutionList.length === 0 && (
         <SectionCard title="SimpleFIN" subtitle="Read-only bank/credit-card bridge (simplefin.org)">
           <p className="text-sm text-muted-foreground">
-            No connector institutions yet. Create the institution first (API or the Accounts tab), then configure
-            SimpleFIN here. The server encrypts your setup token at rest and never returns it.
+            Create an institution above (any name — "Example Community Bank"), then paste the setup token
+            from simplefin.org: a long base64 string, single-use. The server claims it immediately, keeps only
+            the resulting access URL encrypted at rest, and never returns it. Already claimed it in another
+            app? Paste that access URL instead (it contains <code>user:pass@</code>). On sync, accounts are
+            created automatically from the connector — no manual account entry.
           </p>
         </SectionCard>
       )}
 
-      {institutionsForConnector.map((inst) => {
+      {institutionList.map((inst) => {
         const status: ConnectorStatus | undefined = statuses.data?.[inst.id];
+        const linkedBanks = (institutions.data ?? []).filter(
+          (candidate) => candidate.parent_institution_id === inst.id,
+        );
         return (
           <SectionCard
             key={inst.id}
             title={inst.name}
+            action={
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setNameDraft(inst.name);
+                  setRenamingId(inst.id);
+                }}
+              >
+                Rename
+              </Button>
+            }
             subtitle={
               status
-                ? `Connector: ${status.connector} · ${status.configured ? "credentials configured" : "not configured"}`
+                ? `Connector: ${status.connector} · ${
+                    status.configured
+                      ? `credentials configured (${status.credential === "access_url" ? "claimed access URL" : status.credential === "setup_token" ? "legacy setup token — reconnect to upgrade" : "cannot be read — needs re-entering"})`
+                      : "not configured"
+                  }`
                 : "Loading status…"
             }
           >
             <div className="space-y-3">
+              {renamingId === inst.id && (
+                <div className="flex flex-wrap items-end gap-2 rounded-lg border p-3">
+                  <div className="space-y-1">
+                    <Label htmlFor={`name-${inst.id}`}>Connection name</Label>
+                    <Input
+                      id={`name-${inst.id}`}
+                      value={nameDraft}
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      className="h-8 w-72"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Name this after the bank it represents, or something neutral like “SimpleFIN”. Each bank
+                      the connector reports becomes its own institution on the accounts.
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    disabled={!nameDraft.trim() || renameInstitution.isPending}
+                    onClick={() => renameInstitution.mutate({ institutionId: inst.id, name: nameDraft.trim() })}
+                  >
+                    Save name
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setRenamingId(null)}>
+                    Cancel
+                  </Button>
+                </div>
+              )}
+              {linkedBanks.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  Banks reported by this connection:{" "}
+                  {linkedBanks.map((bank) => (
+                    <Badge key={bank.id} variant="outline" className="mr-1">
+                      {bank.name}
+                    </Badge>
+                  ))}
+                </p>
+              )}
+              {status?.credential === "unreadable" && (
+                <Alert variant="warning">
+                  <p className="text-sm">
+                    <span className="font-medium">The saved credential cannot be read.</span> It was
+                    encrypted with a different <code>ENCRYPTION_KEY</code> — the key changed after this
+                    connection was saved, so nothing on this server can decrypt it, and no sync will work
+                    until it is replaced. Paste it again below and press Save &amp; connect — the field
+                    takes either a fresh base64 setup token from beta-bridge.simplefin.org (preferred) or the{" "}
+                    <code>user:pass@host/simplefin</code> access URL you saved earlier — and it is re-encrypted
+                    under the current key.
+                  </p>
+                </Alert>
+              )}
+
               <div className="flex flex-wrap items-end gap-2">
                 <div className="space-y-1">
-                  <Label htmlFor={`token-${inst.id}`}>SimpleFIN setup token</Label>
+                  <Label htmlFor={`token-${inst.id}`}>
+                    SimpleFIN setup token or access URL
+                  </Label>
                   <Input
                     id={`token-${inst.id}`}
                     type="password"
-                    placeholder={status?.configured ? "•••••••• (configured — enter a new token to replace)" : "Paste setup token"}
-                    value={token}
-                    onChange={(e) => setToken(e.target.value)}
-                    className="w-72"
+                    placeholder={
+                      status?.credential === "unreadable"
+                        ? "https://user:pass@beta-bridge.simplefin.org/simplefin"
+                        : status?.configured
+                          ? "•••••••• (configured — paste a new setup token to replace)"
+                          : "Paste the base64 setup token from the bridge"
+                    }
+                    value={tokens[inst.id] ?? ""}
+                    onChange={(e) => setTokens((current) => ({ ...current, [inst.id]: e.target.value }))}
+                    className="w-96"
                     autoComplete="off"
                   />
                 </div>
                 <Button
-                  onClick={() => saveConfig.mutate({ institutionId: inst.id, setupToken: token })}
-                  disabled={token.trim().length < 8 || saveConfig.isPending}
+                  onClick={() =>
+                    saveConfig.mutate({ institutionId: inst.id, setupToken: tokens[inst.id] ?? "" })
+                  }
+                  disabled={(tokens[inst.id] ?? "").trim().length < 8 || saveConfig.isPending}
                 >
-                  Save credentials
+                  {saveConfig.isPending ? "Connecting…" : "Save & connect"}
                 </Button>
                 {status?.configured && (
                   <Button variant="outline" onClick={() => removeConfig.mutate(inst.id)}>
@@ -137,7 +241,7 @@ export function ConnectorsTab() {
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <Button
                   variant="secondary"
-                  disabled={!status?.configured || runSync.isPending}
+                  disabled={!status?.configured || status.credential === "unreadable" || runSync.isPending}
                   onClick={() => runSync.mutate(inst.id)}
                 >
                   {runSync.isPending ? "Syncing…" : "Sync now"}
@@ -159,70 +263,65 @@ export function ConnectorsTab() {
                     <Badge variant="positive">{syncResult.transactions_imported} imported</Badge>
                     <Badge variant="secondary">{syncResult.transactions_duplicate} duplicates</Badge>
                     <Badge variant="positive">{syncResult.balances_updated} balances updated</Badge>
-                    <Badge variant="warning">{syncResult.unmatched_source_accounts.length} unmatched accounts</Badge>
+                    <Badge variant="positive">{syncResult.accounts_created.length} accounts created</Badge>
+                    {syncResult.accounts_reassigned.length > 0 && (
+                      <Badge variant="positive">
+                        {syncResult.accounts_reassigned.length} filed under their bank
+                      </Badge>
+                    )}
+                    {syncResult.unmatched_source_accounts.length > 0 && (
+                      <Badge variant="warning">{syncResult.unmatched_source_accounts.length} could not import</Badge>
+                    )}
                   </div>
                   {syncResult.provider_errors.length > 0 && (
-                    <CaveatLines lines={syncResult.provider_errors} />
+                    <div className="mt-2 space-y-0.5">
+                      {syncResult.provider_errors.map((l, i) => (
+                        <div key={i} className="text-xs text-negative">• {l}</div>
+                      ))}
+                    </div>
+                  )}
+                  {syncResult.accounts_created.length > 0 && (
+                    <div className="mt-3">
+                      <div className="font-medium">Accounts created from SimpleFIN</div>
+                      <p className="text-xs text-muted-foreground">
+                        Types are inferred from account names — fix a wrong guess in Settings → Accounts.
+                      </p>
+                      <ul className="mt-2 space-y-1">
+                        {syncResult.accounts_created.map((c) => (
+                          <li key={c.account_id} className="flex items-center justify-between gap-3">
+                            <span>
+                              {c.name} <Badge variant="outline">{c.inferred_type.replaceAll("_", " ")}</Badge>
+                            </span>
+                            <span className="tabular-nums text-muted-foreground">
+                              {c.balance ? fmtMoney(Number(c.balance)) : "—"}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {syncResult.accounts_reassigned.length > 0 && (
+                    <div className="mt-3">
+                      <div className="font-medium">Moved to the bank the connector reports</div>
+                      <ul className="mt-1 space-y-1">
+                        {syncResult.accounts_reassigned.map((m) => (
+                          <li key={m.account_id} className="text-xs text-muted-foreground">
+                            • {m.name} → {m.institution_name}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
                   {syncResult.unmatched_source_accounts.length > 0 && (
                     <div className="mt-3">
-                      <div className="font-medium">Link source accounts to internal accounts</div>
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Source account</TableHead>
-                            <TableHead className="text-right">Balance</TableHead>
-                            <TableHead>Link to</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {syncResult.unmatched_source_accounts.map((src) => (
-                            <TableRow key={src.source_id}>
-                              <TableCell>
-                                {src.name}
-                                <div className="text-xs text-muted-foreground">{src.source_id}</div>
-                              </TableCell>
-                              <TableCell className="text-right tabular-nums">
-                                {src.balance ? fmtMoney(Number(src.balance)) : "—"}
-                              </TableCell>
-                              <TableCell>
-                                <div className="flex items-center gap-2">
-                                  <Select
-                                    value={linkSelections[src.source_id] ?? ""}
-                                    onValueChange={(v) =>
-                                      setLinkSelections((s) => ({ ...s, [src.source_id]: v }))
-                                    }
-                                  >
-                                    <SelectTrigger className="w-52">
-                                      <SelectValue placeholder="Choose account" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      {(accounts.data ?? []).map((a) => (
-                                        <SelectItem key={a.id} value={a.id}>
-                                          {a.masked_number || a.name}
-                                        </SelectItem>
-                                      ))}
-                                    </SelectContent>
-                                  </Select>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={!linkSelections[src.source_id]}
-                                    onClick={() =>
-                                      linkAccount.mutate({
-                                        accountId: linkSelections[src.source_id],
-                                        sourceId: src.source_id,
-                                      })
-                                    }
-                                  >
-                                    Link
-                                  </Button>
-                                </div>
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
+                      <div className="font-medium">Could not import</div>
+                      <ul className="mt-1 space-y-1">
+                        {syncResult.unmatched_source_accounts.map((u, i) => (
+                          <li key={i} className="text-xs text-muted-foreground">
+                            • {u.name} — {u.reason}
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   )}
                 </div>
@@ -231,16 +330,6 @@ export function ConnectorsTab() {
           </SectionCard>
         );
       })}
-    </div>
-  );
-}
-
-function CaveatLines({ lines }: { lines: string[] }) {
-  return (
-    <div className="mt-2 space-y-0.5">
-      {lines.map((l, i) => (
-        <div key={i} className="text-xs text-negative">• {l}</div>
-      ))}
     </div>
   );
 }

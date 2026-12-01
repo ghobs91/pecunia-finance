@@ -2,9 +2,39 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- viewport-fit=cover lets the standalone app paint under the notch; the
+         shell pads itself with env(safe-area-inset-*) instead of letterboxing. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="referrer" content="same-origin" />
+    <meta name="application-name" content="Pecunia" />
+    <meta name="description" content="Private household financial intelligence: net worth, spending, cash planning, and investments, with an assistant that runs on your machine." />
+    <meta name="theme-color" content="#0b0b0f" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <!-- Installable on iOS: Safari reads these instead of the manifest. -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Pecunia" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <title>Pecunia — Household Financial Intelligence</title>
+    <script>
+      // Resolve the theme before first paint so a dark-mode user never sees a
+      // white flash. Mirrors the keys used by src/lib/theme.tsx and privacy.tsx.
+      (function () {
+        try {
+          var mode = localStorage.getItem("pecunia.theme") || "system";
+          var dark =
+            mode === "dark" ||
+            (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (dark) document.documentElement.classList.add("dark");
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          document.documentElement.dataset.privacy =
+            localStorage.getItem("pecunia.privacy") === "1" ? "on" : "off";
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

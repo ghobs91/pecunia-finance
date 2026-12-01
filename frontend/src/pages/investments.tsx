@@ -1,18 +1,56 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { CHART_COLORS, Donut } from "@/components/charts";
-import { SectionCard } from "@/components/stat-card";
+import { useDateRange } from "@/components/date-range-picker";
+import { SectionCard, StatCard } from "@/components/stat-card";
 import { Alert, CaveatList } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { fmtMoney, fmtPct, fmtPctPoints } from "@/lib/format";
+import { fmtDate, fmtMoney, fmtPct, fmtPctPoints } from "@/lib/format";
 import type { InvestmentsResponse } from "@/lib/types";
+import { PageHeader } from "@/components/page-header";
+
+type AccountRow = {
+  account_id: string;
+  name: string;
+  type: string;
+  start_date: string | null;
+  end_date: string | null;
+  start_value: number | null;
+  end_value: number | null;
+  net_contributions: number | null;
+  gain: number | null;
+  simple_return: number | null;
+  time_weighted_return: number | null;
+  annualized_return: number | null;
+  money_weighted_return?: number | null;
+  sub_periods: number;
+};
+
+type PositionRow = {
+  security_id: string;
+  name: string;
+  ticker: string | null;
+  asset_class: string;
+  quantity: number | null;
+  cost_basis: number | null;
+  market_value: number | null;
+  unrealized_gain: number | null;
+  unrealized_return: number | null;
+  realized_gain: number | null;
+  income: number | null;
+  fees: number | null;
+};
+
+const signedClass = (value: number | null | undefined) =>
+  (value ?? 0) > 0 ? "text-positive" : (value ?? 0) < 0 ? "text-negative" : "";
 
 export default function InvestmentsPage() {
+  const { start, end } = useDateRange();
   const { data, isLoading, error } = useQuery({
-    queryKey: ["investments"],
-    queryFn: () => api.get<InvestmentsResponse>(`/dashboard/investments`),
+    queryKey: ["investments", start, end],
+    queryFn: () => api.get<InvestmentsResponse>(`/dashboard/investments?start=${start}&as_of=${end}`),
   });
 
   if (isLoading) return <Skeleton className="h-[600px]" />;
@@ -37,6 +75,33 @@ export default function InvestmentsPage() {
     drift_value: number;
   }[]) ?? [];
 
+  const perf = data.performance.metrics as {
+    totals: {
+      start_value: number | null;
+      end_value: number | null;
+      net_contributions: number | null;
+      gain: number | null;
+      simple_return: number | null;
+      time_weighted_return: number | null;
+      annualized_return: number | null;
+      money_weighted_return: number | null;
+      sub_periods: number;
+    };
+    accounts: AccountRow[];
+    positions: PositionRow[];
+    position_totals: {
+      cost_basis: number | null;
+      market_value: number | null;
+      unrealized_gain: number | null;
+      realized_gain: number | null;
+      income: number | null;
+      fees: number | null;
+    };
+    flow_count: number;
+    snapshot_points: number;
+  };
+  const totals = perf.totals;
+
   const donut = alloc.allocation.map((a, i) => ({
     name: a.asset_class.replaceAll("_", " "),
     value: a.market_value,
@@ -45,12 +110,54 @@ export default function InvestmentsPage() {
 
   return (
     <>
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">Investments</h1>
-        <p className="text-sm text-muted-foreground">
-          Total investable value {fmtMoney(alloc.total_investable_value)} · allocation targets vs actuals
-        </p>
+      <PageHeader
+        section="Plan"
+        title="Investments"
+        description={
+          <>
+            <span data-money>{fmtMoney(alloc.total_investable_value)}</span> investable · performance{" "}
+            {fmtDate(start)} → {fmtDate(end)}
+          </>
+        }
+      />
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          title="Portfolio change"
+          value={fmtMoney(totals.gain)}
+          valueClass={signedClass(totals.gain)}
+          sub={`${fmtMoney(totals.start_value)} → ${fmtMoney(totals.end_value)}`}
+        />
+        <StatCard
+          title="Net contributions"
+          value={fmtMoney(totals.net_contributions)}
+          valueClass={signedClass(totals.net_contributions)}
+          sub={`${perf.flow_count} recorded flow${perf.flow_count === 1 ? "" : "s"}`}
+          hint="Money moved in from outside the portfolio. It is subtracted from the change in value, so it is never counted as performance."
+        />
+        <StatCard
+          title="Time-weighted return"
+          value={totals.time_weighted_return === null ? "—" : fmtPct(totals.time_weighted_return)}
+          valueClass={signedClass(totals.time_weighted_return)}
+          sub={`annualized ${totals.annualized_return === null ? "—" : fmtPct(totals.annualized_return)}`}
+          hint="Chained sub-period returns between balance snapshots. Ignores when money was added, so it measures the portfolio, not your timing."
+        />
+        <StatCard
+          title="Money-weighted return"
+          value={totals.money_weighted_return === null ? "—" : fmtPct(totals.money_weighted_return)}
+          valueClass={signedClass(totals.money_weighted_return)}
+          sub="annualized, includes your deposit timing"
+          hint="Internal rate of return on dated contributions, withdrawals and the ending value (XIRR)."
+        />
       </div>
+
+      {perf.flow_count === 0 && (
+        <p className="text-xs text-muted-foreground">
+          No contributions or withdrawals were recorded in this window, so the time-weighted and
+          money-weighted returns measure the same thing. Record deposits as contributions (or
+          categorize the transfer as a transfer) and they separate.
+        </p>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <SectionCard title="Asset allocation" subtitle={data.allocation.methodology}>
@@ -100,9 +207,124 @@ export default function InvestmentsPage() {
               tool does not give prescriptive security-level advice.
             </p>
           )}
-          <CaveatList caveats={data.caveats} />
         </SectionCard>
       </div>
+
+      <SectionCard
+        title="Performance by account"
+        subtitle="Contribution runs before growth: gain = ending value − opening value − net contributions."
+      >
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Account</TableHead>
+              <TableHead>Window</TableHead>
+              <TableHead className="text-right">Opening</TableHead>
+              <TableHead className="text-right">Ending</TableHead>
+              <TableHead className="text-right">Contributions</TableHead>
+              <TableHead className="text-right">Change</TableHead>
+              <TableHead className="text-right">TWR</TableHead>
+              <TableHead className="text-right">Money-weighted</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {perf.accounts.map((a) => (
+              <TableRow key={a.account_id}>
+                <TableCell className="font-medium">{a.name}</TableCell>
+                <TableCell className="text-muted-foreground">
+                  {a.start_date ? `${fmtDate(a.start_date)} → ${fmtDate(a.end_date ?? a.start_date)}` : "—"}
+                </TableCell>
+                <TableCell data-money className="text-right tabular-nums">{fmtMoney(a.start_value)}</TableCell>
+                <TableCell data-money className="text-right tabular-nums">{fmtMoney(a.end_value)}</TableCell>
+                <TableCell className={`text-right tabular-nums ${signedClass(a.net_contributions)}`}>
+                  {fmtMoney(a.net_contributions)}
+                </TableCell>
+                <TableCell data-money className={`text-right tabular-nums ${signedClass(a.gain)}`}>{fmtMoney(a.gain)}</TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {a.time_weighted_return === null ? "—" : fmtPct(a.time_weighted_return)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {a.money_weighted_return === null || a.money_weighted_return === undefined
+                    ? "—"
+                    : fmtPct(a.money_weighted_return)}
+                </TableCell>
+              </TableRow>
+            ))}
+            {perf.accounts.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={8} className="text-center text-muted-foreground">
+                  No investment accounts in scope.
+                </TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+        <CaveatList caveats={data.performance.caveats} />
+      </SectionCard>
+
+      <SectionCard
+        title="Positions, cost basis and realized gains"
+        subtitle="Average cost: buys add cash paid, sells release average cost, so realized gain = proceeds − released cost."
+      >
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Security</TableHead>
+              <TableHead className="text-right">Quantity</TableHead>
+              <TableHead className="text-right">Cost basis</TableHead>
+              <TableHead className="text-right">Market value</TableHead>
+              <TableHead className="text-right">Unrealized</TableHead>
+              <TableHead className="text-right">Realized</TableHead>
+              <TableHead className="text-right">Income</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {perf.positions.map((p) => (
+              <TableRow key={p.security_id}>
+                <TableCell>
+                  <span className="font-medium">{p.name}</span>
+                  {p.ticker && <span className="text-muted-foreground"> ({p.ticker})</span>}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{p.quantity ?? "—"}</TableCell>
+                <TableCell data-money className="text-right tabular-nums">{fmtMoney(p.cost_basis)}</TableCell>
+                <TableCell data-money className="text-right tabular-nums">{fmtMoney(p.market_value)}</TableCell>
+                <TableCell className={`text-right tabular-nums ${signedClass(p.unrealized_gain)}`}>
+                  {fmtMoney(p.unrealized_gain)}
+                  {p.unrealized_return !== null && (
+                    <span className="ml-1 text-xs text-muted-foreground">{fmtPct(p.unrealized_return)}</span>
+                  )}
+                </TableCell>
+                <TableCell className={`text-right tabular-nums ${signedClass(p.realized_gain)}`}>
+                  {fmtMoney(p.realized_gain)}
+                </TableCell>
+                <TableCell data-money className="text-right tabular-nums">{fmtMoney(p.income)}</TableCell>
+              </TableRow>
+            ))}
+            {perf.positions.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={7} className="text-center text-muted-foreground">
+                  No investment transactions in this window.
+                </TableCell>
+              </TableRow>
+            )}
+            {perf.positions.length > 0 && (
+              <TableRow>
+                <TableCell className="font-medium">Total</TableCell>
+                <TableCell />
+                <TableCell data-money className="text-right tabular-nums">{fmtMoney(perf.position_totals.cost_basis)}</TableCell>
+                <TableCell data-money className="text-right tabular-nums">{fmtMoney(perf.position_totals.market_value)}</TableCell>
+                <TableCell className={`text-right tabular-nums ${signedClass(perf.position_totals.unrealized_gain)}`}>
+                  {fmtMoney(perf.position_totals.unrealized_gain)}
+                </TableCell>
+                <TableCell className={`text-right tabular-nums ${signedClass(perf.position_totals.realized_gain)}`}>
+                  {fmtMoney(perf.position_totals.realized_gain)}
+                </TableCell>
+                <TableCell data-money className="text-right tabular-nums">{fmtMoney(perf.position_totals.income)}</TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+      </SectionCard>
 
       <SectionCard title="Holdings by security">
         <Table>
@@ -120,7 +342,7 @@ export default function InvestmentsPage() {
                   {s.name} {s.ticker && <span className="text-muted-foreground">({s.ticker})</span>}
                 </TableCell>
                 <TableCell className="capitalize">{s.asset_class.replaceAll("_", " ")}</TableCell>
-                <TableCell className="text-right tabular-nums">{fmtMoney(s.market_value)}</TableCell>
+                <TableCell data-money className="text-right tabular-nums">{fmtMoney(s.market_value)}</TableCell>
               </TableRow>
             ))}
           </TableBody>

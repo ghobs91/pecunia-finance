@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useDateRange } from "@/components/date-range-picker";
+import { RecurringRules } from "@/components/recurring-rules";
 import { SectionCard, StatCard } from "@/components/stat-card";
 import { Alert, CaveatList } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -11,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { fmtMoney, signClass } from "@/lib/format";
 import type { CashPlanningResponse } from "@/lib/types";
+import { PageHeader } from "@/components/page-header";
 
 export default function CashPlanningPage() {
   const { start, end } = useDateRange();
@@ -52,19 +54,17 @@ export default function CashPlanningPage() {
     expected_income_remaining: number;
     expected_expenses_remaining: number;
   };
-  const recurringCandidates = (data.recurring.metrics.candidates as { name: string; average_amount: number; distinct_months: number }[]) ?? [];
   const scenarioReserve = scenario.data?.metrics as Partial<typeof reserve> | undefined;
 
   const displayed = scenarioReserve?.surplus_vs_target !== undefined ? scenarioReserve : reserve;
 
   return (
     <>
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">Cash planning</h1>
-        <p className="text-sm text-muted-foreground">
-          Emergency-fund position, upcoming obligations, and a month-end projection. Estimates, not guarantees.
-        </p>
-      </div>
+      <PageHeader
+        section="Plan"
+        title="Cash planning"
+        description="Emergency-fund position, upcoming obligations, and a month-end projection. Estimates, not guarantees."
+      />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
@@ -126,7 +126,7 @@ export default function CashPlanningPage() {
                     <TableRow key={o.rule_id}>
                       <TableCell>{o.name ?? "—"}</TableCell>
                       <TableCell>{o.next_expected_date ?? "—"}</TableCell>
-                      <TableCell className="text-right tabular-nums text-negative">{fmtMoney(o.expected_amount)}</TableCell>
+                      <TableCell data-money className="text-right tabular-nums text-negative">{fmtMoney(o.expected_amount)}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -163,24 +163,15 @@ export default function CashPlanningPage() {
             </div>
           </SectionCard>
 
-          <SectionCard title="Detected recurring expenses" subtitle={data.recurring.methodology}>
-            {recurringCandidates.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No candidates detected yet.</p>
-            ) : (
-              <ul className="space-y-1 text-sm">
-                {recurringCandidates.slice(0, 10).map((c, i) => (
-                  <li key={i} className="flex justify-between">
-                    <span>{c.name}</span>
-                    <span className="tabular-nums text-muted-foreground">
-                      {fmtMoney(c.average_amount)}/mo × {c.distinct_months} mo
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </SectionCard>
         </div>
       </div>
+
+      <SectionCard
+        title="Recurring expenses"
+        subtitle="Detection is statistical. A grouping becomes a rule only after someone confirms it, and only confirmed rules reach the projection above."
+      >
+        <RecurringRules />
+      </SectionCard>
 
       {data.caveats.length > 0 && (
         <SectionCard title="Data caveats">

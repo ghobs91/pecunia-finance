@@ -45,7 +45,8 @@ Every number is deterministic, transparent, and displayed alongside its methodol
 ```
 
 - **Ingestion layer** (`backend/app/imports`, `backend/app/services/imports.py`) — CSV is fully
-  implemented; Plaid/SimpleFIN/OFX/QFX have provider interfaces and mock fixtures ready.
+  implemented (SimpleFIN verified against the real bridge); Plaid/OFX/QFX have provider interfaces
+  and mock fixtures ready.
   Raw import rows are retained for audit. Duplicates are detected by external transaction ID,
   then by a stable SHA-256 hash of (account, date, amount, payee, description). Imports are idempotent.
 - **Canonical data layer** (`backend/app/models`) — PostgreSQL is the source of truth. The LLM never
@@ -83,6 +84,25 @@ python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().
 docker compose up -d
 ```
 
+**Ports already in use?** Every published port is a variable, so you never edit a
+file to move one — set it in `.env` and restart:
+
+| Variable | Default | Typical conflict |
+| --- | --- | --- |
+| `POSTGRES_PORT` | `5432` | a local Postgres, or another project's database |
+| `BACKEND_PORT` | `8000` | another dev server |
+| `FRONTEND_PORT` | `8080` | dashboards/containers that default to 8080 |
+| `OLLAMA_PORT` | `11434` | a local Ollama install |
+
+```bash
+printf 'POSTGRES_PORT=5433\nBACKEND_PORT=8010\nFRONTEND_PORT=8090\n' >> .env
+docker compose up -d
+```
+
+The containers always talk to each other on their internal ports (db 5432, api 8000,
+web 80); these variables only move the host-side binding. A copy with the common
+overrides lives in `.env.dev`, and `docker compose ps` shows what actually got bound.
+
 The stack runs migrations and seeds a **demo household** automatically on first start.
 Open **http://<server-ip>:8080** and sign in with the demo user from `.env`
 (default: `demo@pecunia.home` / `pecunia-demo-password`).
@@ -98,25 +118,47 @@ labeled as demo data. Reset it anytime with `make seed` (drops the database cont
 household (you become its owner). This is enabled by default because Pecunia is LAN/VPN-only;
 set `ALLOW_OPEN_REGISTRATION=false` in `.env` to restrict registration to invited members only.
 
-## Connecting a local Ollama instance
+## Choosing the model that answers (Settings → AI model)
 
-Two options:
+The analyst runs on **your** model server. Start it, then point Pecunia at it — no rebuild, no
+`.env` edit:
 
-**Option A — run Ollama in the compose network (recommended):**
+| Server | What to start | Base URL to paste |
+| --- | --- | --- |
+| **Ollama** | `ollama serve`, then `ollama pull qwen2.5:7b` | `http://localhost:11434` |
+| **LM Studio** | Developer → Start Server | `http://localhost:1234/v1` |
+| **llama.cpp** | `llama-server -m model.gguf --port 8080` | `http://localhost:8080/v1` |
+| **vLLM / LocalAI / Jan** | their normal serve command | `http://localhost:8000/v1` |
+| **Unsloth** | export a GGUF (or serve the fine-tune) and load it in any of the above | as above |
+
+Settings → **AI model** → pick the provider, paste the base URL, press **Find models** and choose
+from the list the server actually reports, then **Test before saving** to see a real reply and its
+latency in milliseconds. **Save and use this model** makes it the active one immediately.
+
+- **Two providers.** *OpenAI-compatible* covers LM Studio, llama.cpp, vLLM, LocalAI, Jan and
+  anything else speaking `/v1/chat/completions`; *Ollama (native API)* uses Ollama's own `/api/chat`,
+  which supports tool calling for more models than its OpenAI shim. URLs are normalized for you
+  (`/v1` is added once, or stripped for native Ollama), because every server prints a different
+  base URL.
+- **One active model per installation.** The model server is a process on your host, so it is
+  shared by every household member; only an owner can switch it, and the assistant page always shows
+  which model is answering.
+- **Nothing leaves your network.** No cloud LLM is ever called, and the base URL is whatever you
+  type — a `localhost` port, a spare Mac on the LAN, or a box under the desk.
+- **Fallback.** With no saved endpoint the env defaults (`OLLAMA_URL`, `OLLAMA_MODEL`) still apply,
+  so an existing install keeps working unchanged. `LLM_MOCK_MODE=true` replaces the model with
+  canned answers for demos and tests, and the settings page says so instead of pretending.
+
+### Running Ollama inside the compose network
 
 ```bash
 docker compose --profile ollama up -d
-docker exec -it pecunia-ollama-1 ollama pull llama3.1   # or qwen2.5, mistral, …
+docker exec -it pecunia-ollama-1 ollama pull qwen2.5:7b
 ```
 
-**Option B — Ollama on the host machine:** set `OLLAMA_URL=http://host.docker.internal:11434` in `.env`.
-
-Then set `OLLAMA_MODEL` in `.env` to the model you pulled. The assistant appears on the
-**AI Assistant** page; the Overview page can generate an AI "financial brief". If Ollama is
-unreachable, the app degrades gracefully: deterministic dashboards keep working and the chat
-explains what to fix.
-
-No financial data is ever sent to a cloud LLM — the Ollama endpoint is your local instance.
+Then point the settings page (or `OLLAMA_URL=http://host.docker.internal:11434` for a host install)
+at it. If the server is unreachable the app degrades gracefully: deterministic dashboards keep
+working, and the chat says what to fix.
 
 ## CSV import
 
@@ -132,21 +174,127 @@ No financial data is ever sent to a cloud LLM — the Ollama endpoint is your lo
 - Download the example CSV from the import page or `/api/imports/example.csv`
 - Every import batch is retained for audit and can be **rolled back** (removes its transactions)
 
+## Budgets: ceilings, not aspirations
+
+Set a monthly ceiling per category, or one for all spending. The Spending page shows what you
+have actually spent against each budget, the pace the elapsed days imply, and (while the month
+is open) the run-rate projection. Budgets do not roll over, and the number shown for an open
+month is spending to date — the projection is always labeled as a projection.
+
+## Goals: progress measured, not assumed
+
+Link a goal to the account that holds its money and Pecunia reports real progress: the
+account's recorded balance, what is still needed per month to hit the target date, what you
+have actually been saving into that account lately, and a projected completion date. A goal
+without a linked account says so rather than inventing a number.
+
+## Categorization: rules, merchants, splits
+
+**Settings → Rules** manages how payees become categories, and **Transactions** is where the
+result is reviewed.
+
+- **Rules** match the payee and the imported description (case- and punctuation-insensitive).
+  Lower priority numbers win; a new rule previews how many uncategorized rows it would catch
+  before you save it.
+- **Merchants** carry a default category that always beats a text rule. Merchant rows are
+  created by imports (falling back to the description when a file has no payee column), and
+  the merchant table shows each merchant's transaction count so the noisy ones are obvious.
+- **Applying rules** is explicit: *Preview changes* runs a dry run, *Apply to uncategorized*
+  only touches rows with no category, and *Re-apply, overwriting imported guesses* also
+  replaces import guesses and earlier rule output. A category you set by hand
+  (`category_source='user'`) is never overwritten, and every run reports
+  matched/evaluated counts plus a per-rule breakdown.
+- **Bulk categorize** in the ledger: tick rows, choose a category, apply. *Uncategorized only*
+  is a one-click filter.
+- **Splits** divide one transaction across several categories (e.g. a supermarket run that is
+  part groceries, part household). Splits must sum to the transaction amount; spending
+  analytics use the split categories, and the ledger flags split rows with a `Split` badge.
+- A new household starts with a starter category set, so imports and rules have somewhere to
+  land from the first login.
+
+## Investments: contributions vs. growth
+
+A balance going up tells you nothing about whether you made money. The Investments page
+separates the two:
+
+- **Net contributions** — money that moved in from outside the portfolio, read from recorded
+  `contribution`/`withdrawal` rows or, when those do not exist, from transactions categorized
+  as transfers (never both, so it cannot double count).
+- **Time-weighted return** — chained between balance snapshots, so deposit timing does not
+  change it. This is the number to compare against an index.
+- **Money-weighted return** — the XIRR of the dated flows, which does reflect when you added
+  money.
+- **Cost basis and realized gains** — average cost replayed from the first recorded
+  transaction, so a long-held position keeps its basis when you narrow the date range.
+  Holdings with no recorded purchase show no basis and no unrealized figure rather than a
+  fake profit.
+
+Asset allocation counts holdings once: an account balance contributes only the cash its
+holdings do not already explain.
+
+## Recurring expenses: confirm before they count
+
+**Cash planning → Recurring expenses** turns detected patterns into rules.
+
+- Detection needs three charges in different months that agree within 10%, then suggests a
+  cadence from the median gap between them. Detection only *proposes*: nothing is written and
+  nothing enters the projection.
+- **Track** opens a prefilled form (amount, cadence, day of month) and creates the rule on
+  confirm. The rule links the historical charges, so the daily job keeps *next due* current.
+- **Ignore** records "not recurring" and the grouping stops coming back; you can restore it
+  later under *Paused and ignored*. Pausing a tracked rule hides it from the projection
+  without forgetting it.
+- Only confirmed, active rules with an expected amount reach the month-end projection, so the
+  forecast never invents a subscription you did not accept.
+
+## Alerts: what crossed a threshold
+
+**Overview → Needs attention** answers "what should I look at?" without opening five pages.
+Every entry is a rule over numbers the app already computes, and every entry prints the number
+that tripped it:
+
+- **Budgets** — a category over its ceiling (high), or spending ahead of the elapsed-day pace
+  while the month is still open (medium).
+- **Cash** — projected month-end cash below zero, and confirmed recurring bills due within
+  three or seven days.
+- **Goals** — a goal past its target date without being reached, or one whose required monthly
+  saving is above what is actually going in.
+- **Data and quality** — a household with no transactions at all, an import that has not run in
+  two weeks, an unusually large charge against that merchant's own baseline, and two identical
+  charges within three days.
+
+Alerts are ranked by severity, link to the page that explains them, and are recomputed on
+demand by `GET /api/alerts` (also logged daily by the scheduler). There is no email or push
+delivery — the digest is local, like the rest of the app.
+
 ## SimpleFIN connector (optional, read-only)
 
 [SimpleFIN](https://www.simplefin.org) is a read-only bridge to banks and credit cards.
 
-1. Create a **setup token** at the SimpleFIN bridge.
-2. In Pecunia: **Settings → Connectors** → add the institution → paste the setup token → Save.
-   The token is encrypted at rest with `ENCRYPTION_KEY` and never returned by the API.
-3. Click **Sync now**. The sync is read-only: it pulls transactions and balances only.
-4. If a source account is not yet linked, the sync result lists it — choose the matching
-   internal account and click **Link** (this sets the account's `source_account_id`).
-5. Configured institutions sync automatically every hour (background job).
+1. Create a **setup token** at the SimpleFIN bridge. It is a long **base64** string and it is
+   single-use.
+2. In Pecunia: **Settings → Connectors** → add an institution (any name, e.g. "Example
+   Community Bank") → paste the setup token → **Save & connect**. The server claims it right
+   away: the base64 blob decodes to a one-time claim URL, and POSTing to that URL (with the
+   base64 token as the basic-auth username) returns an **access URL** carrying its own
+   credentials. That access URL — not the token — is encrypted at rest with `ENCRYPTION_KEY` and
+   never returned by the API. A spent token comes back as a 400 carrying the bridge's own reason
+   ("Forbidden (was it already claimed?)").
+   Already claimed it in another app? Paste that **access URL** instead (it contains
+   `user:pass@`) and it is stored as-is.
+3. Click **Sync now**. The sync is read-only: it pulls transactions and balances only, and it
+   **creates accounts automatically** from the connector — no manual account entry. Account
+   types are inferred from the account names (e.g. "Rewards Credit Card" → credit card); you
+   can correct a wrong guess via `PATCH /api/accounts/<id>`.
+   If the bridge has no bank connected to that token yet, the sync says exactly that instead of
+   failing with a bare HTTP error: connect an account at the bridge, then sync again.
+4. Configured institutions sync automatically every hour (background job).
+5. Removing credentials keeps the imported accounts and transactions; it only stops future syncs.
 
 Balance signs are normalized to Pecunia's convention (liabilities negative).
 Duplicate transactions are detected via the provider transaction ID and skipped — re-syncing
-is always safe. Syncs are recorded as import batches and can be rolled back like any import.
+is always safe, and it never creates duplicate accounts. Syncs are recorded as import batches
+and can be rolled back like any import.
 
 ## Development (no Docker)
 
@@ -169,6 +317,15 @@ npm install
 npm run dev   # http://localhost:5173, proxies /api to :8000
 ```
 
+If 5173 or 8000 is taken, both are environment variables rather than edits:
+
+```bash
+VITE_PORT=5174 VITE_API_TARGET=http://localhost:8010 npm run dev   # http://localhost:5174
+```
+
+Running the backend on another port is the same one-flag change:
+`.venv/bin/uvicorn app.main:app --reload --port 8010`.
+
 Tests:
 
 ```bash
@@ -188,6 +345,12 @@ make lint              # ruff + eslint
   `X-CSRF-Token` header. The bundled frontend does this automatically.
 - Login attempts are rate-limited (5 failures / 15 min per username+IP).
 - Connector tokens (SimpleFIN today; Plaid later) are encrypted at rest with `ENCRYPTION_KEY` (Fernet).
+- **Keep `ENCRYPTION_KEY` stable.** It is the only thing that can open those credentials, so
+  changing it (even regenerating it on `docker compose up`) makes every saved token unreadable —
+  the app then reports "could not be decrypted" and the fix is to paste each credential again.
+  Back the key up somewhere safe, the same way you back up the database. Startup now checks this:
+  if a stored credential cannot be opened, the log says `encryption_key_mismatch` and names the
+  institution, and Settings → Connectors marks it "cannot be read — needs re-entering".
 - Structured JSON logs are written to stdout (`docker compose logs backend`). Account numbers,
   tokens, transaction descriptions, and prompts are redacted by the logging layer.
 - Keep `SEED_DEMO=true` only for first boot; it is a no-op once any household exists.

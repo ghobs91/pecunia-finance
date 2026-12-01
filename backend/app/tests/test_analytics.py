@@ -27,10 +27,16 @@ def _account(db, hh, name, type_, balance=None) -> FinancialAccount:
     return a
 
 
-def _txn(db, hh, acct, day, amount, *, transfer=False, category=None, merchant=None, status="posted"):
+def _txn(
+    db, hh, acct, day, amount, *, transfer=False, category=None, merchant=None, status="posted"
+):
     t = Transaction(
-        household_id=hh.id, account_id=acct.id, posted_date=day,
-        amount=Decimal(str(amount)), is_transfer=transfer, status=status,
+        household_id=hh.id,
+        account_id=acct.id,
+        posted_date=day,
+        amount=Decimal(str(amount)),
+        is_transfer=transfer,
+        status=status,
         category_id=category.id if category else None,
         merchant_id=merchant.id if merchant else None,
         payee=merchant.name if merchant else None,
@@ -45,10 +51,10 @@ def test_transfers_excluded_from_cash_flow(db):
     savings = _account(db, hh, "Savings", "savings")
 
     d = date(2026, 1, 10)
-    _txn(db, hh, checking, d, 5000)                       # income
-    _txn(db, hh, checking, d, -1000)                      # expense
-    _txn(db, hh, checking, d, -500, transfer=True)        # transfer out
-    _txn(db, hh, savings, d, 500, transfer=True)          # transfer in
+    _txn(db, hh, checking, d, 5000)  # income
+    _txn(db, hh, checking, d, -1000)  # expense
+    _txn(db, hh, checking, d, -500, transfer=True)  # transfer out
+    _txn(db, hh, savings, d, 500, transfer=True)  # transfer in
     db.commit()
 
     result = analytics.calculate_cash_flow(db, hh.id, start_date=d, end_date=d)
@@ -61,7 +67,15 @@ def test_transfers_excluded_from_cash_flow(db):
     rate = analytics.calculate_savings_rate(db, hh.id, start_date=d, end_date=d)
     assert rate["metrics"]["savings_rate"] == 0.8
     # Envelope completeness
-    for key in ("inputs", "date_range", "included_accounts", "excluded_accounts", "metrics", "caveats", "methodology"):
+    for key in (
+        "inputs",
+        "date_range",
+        "included_accounts",
+        "excluded_accounts",
+        "metrics",
+        "caveats",
+        "methodology",
+    ):
         assert key in result
 
 
@@ -70,7 +84,11 @@ def test_net_worth_sign_convention(db):
     checking = _account(db, hh, "Checking", "checking")
     cc = _account(db, hh, "Credit Card", "credit_card")
     as_of = date(2026, 2, 28)
-    db.add(AccountBalanceSnapshot(account_id=checking.id, as_of_date=as_of, balance=5000, source="test"))
+    db.add(
+        AccountBalanceSnapshot(
+            account_id=checking.id, as_of_date=as_of, balance=5000, source="test"
+        )
+    )
     db.add(AccountBalanceSnapshot(account_id=cc.id, as_of_date=as_of, balance=-1000, source="test"))
     db.commit()
 
@@ -89,9 +107,17 @@ def test_net_worth_history_coverage(db):
     # Savings only has snapshots from March onwards.
     for month in (1, 2, 3, 4):
         d = date(2026, month, 28)
-        db.add(AccountBalanceSnapshot(account_id=checking.id, as_of_date=d, balance=1000 + month, source="test"))
+        db.add(
+            AccountBalanceSnapshot(
+                account_id=checking.id, as_of_date=d, balance=1000 + month, source="test"
+            )
+        )
         if month >= 3:
-            db.add(AccountBalanceSnapshot(account_id=savings.id, as_of_date=d, balance=5000 + month, source="test"))
+            db.add(
+                AccountBalanceSnapshot(
+                    account_id=savings.id, as_of_date=d, balance=5000 + month, source="test"
+                )
+            )
     db.commit()
 
     result = analytics.calculate_net_worth_history(
@@ -195,16 +221,28 @@ def test_emergency_fund_and_projection(db):
 
     hh = _household(db)
     checking = _account(db, hh, "Checking", "checking", balance=12000)
-    db.add(CashReservePolicy(
-        household_id=hh.id, target_months=6,
-        included_account_types=["checking", "savings", "money_market", "certificate_of_deposit"],
-    ))
+    db.add(
+        CashReservePolicy(
+            household_id=hh.id,
+            target_months=6,
+            included_account_types=[
+                "checking",
+                "savings",
+                "money_market",
+                "certificate_of_deposit",
+            ],
+        )
+    )
     rent = Category(household_id=hh.id, name="Housing", is_essential=True)
     db.add(rent)
     db.flush()
 
     today = today_utc()
-    db.add(AccountBalanceSnapshot(account_id=checking.id, as_of_date=today, balance=12000, source="test"))
+    db.add(
+        AccountBalanceSnapshot(
+            account_id=checking.id, as_of_date=today, balance=12000, source="test"
+        )
+    )
     for offset in (2, 1):
         m = today.replace(day=1) - timedelta(days=offset * 28)
         _txn(db, hh, checking, m.replace(day=5), -2000, category=rent)
@@ -226,18 +264,46 @@ def test_asset_allocation_and_drift(db):
 
     hh = _household(db)
     acct = _account(db, hh, "Brokerage", "brokerage")
-    vti = InvestmentSecurity(household_id=hh.id, ticker="VTI", name="Total Market", asset_class="us_equity")
+    vti = InvestmentSecurity(
+        household_id=hh.id, ticker="VTI", name="Total Market", asset_class="us_equity"
+    )
     bnd = InvestmentSecurity(household_id=hh.id, ticker="BND", name="Bonds", asset_class="bonds")
     db.add_all([vti, bnd])
     db.flush()
 
     as_of = today_utc()
-    db.add(InvestmentHoldingSnapshot(account_id=acct.id, security_id=vti.id, as_of_date=as_of,
-                                     quantity=10, price=200, market_value=2000, source="test"))
-    db.add(InvestmentHoldingSnapshot(account_id=acct.id, security_id=bnd.id, as_of_date=as_of,
-                                     quantity=10, price=100, market_value=1000, source="test"))
-    db.add(AssetAllocationTarget(household_id=hh.id, name="US Equity", asset_class="us_equity", target_percent=0.5))
-    db.add(AssetAllocationTarget(household_id=hh.id, name="Bonds", asset_class="bonds", target_percent=0.5))
+    db.add(
+        InvestmentHoldingSnapshot(
+            account_id=acct.id,
+            security_id=vti.id,
+            as_of_date=as_of,
+            quantity=10,
+            price=200,
+            market_value=2000,
+            source="test",
+        )
+    )
+    db.add(
+        InvestmentHoldingSnapshot(
+            account_id=acct.id,
+            security_id=bnd.id,
+            as_of_date=as_of,
+            quantity=10,
+            price=100,
+            market_value=1000,
+            source="test",
+        )
+    )
+    db.add(
+        AssetAllocationTarget(
+            household_id=hh.id, name="US Equity", asset_class="us_equity", target_percent=0.5
+        )
+    )
+    db.add(
+        AssetAllocationTarget(
+            household_id=hh.id, name="Bonds", asset_class="bonds", target_percent=0.5
+        )
+    )
     db.commit()
 
     alloc = analytics.calculate_asset_allocation(db, hh.id, as_of_date=as_of)
@@ -319,7 +385,9 @@ def test_monthly_by_category_series(seeded_db):
     db = seeded_db
     end = date.today()
     start = (end - relativedelta(months=5)).replace(day=1)
-    result = analytics.spending_monthly_by_category(db, db.scalar(select(Household)).id, start_date=start, end_date=end)
+    result = analytics.spending_monthly_by_category(
+        db, db.scalar(select(Household)).id, start_date=start, end_date=end
+    )
     m = result["metrics"]
     assert len(m["categories"]) > 0
     assert len(m["series"]) >= 5
@@ -363,8 +431,16 @@ def test_cash_allocation_summary(db):
     hh = _household(db)
     checking = _account(db, hh, "Checking", "checking")
     savings = _account(db, hh, "Savings", "savings")
-    db.add(AccountBalanceSnapshot(account_id=checking.id, as_of_date=today_utc(), balance=1000, source="test"))
-    db.add(AccountBalanceSnapshot(account_id=savings.id, as_of_date=today_utc(), balance=3000, source="test"))
+    db.add(
+        AccountBalanceSnapshot(
+            account_id=checking.id, as_of_date=today_utc(), balance=1000, source="test"
+        )
+    )
+    db.add(
+        AccountBalanceSnapshot(
+            account_id=savings.id, as_of_date=today_utc(), balance=3000, source="test"
+        )
+    )
     db.commit()
 
     result = analytics.calculate_cash_allocation_summary(db, hh.id)
@@ -372,3 +448,100 @@ def test_cash_allocation_summary(db):
     by_type = {r["type"]: r["total"] for r in result["metrics"]["by_type"]}
     assert by_type["checking"] == 1000.0
     assert by_type["savings"] == 3000.0
+
+
+def test_cash_flow_reports_period_coverage(db):
+    """A year-to-date range over four months of data must say so.
+
+    Regression: the overview reported a "year" income figure computed from
+    whatever history existed, with no signal that most months were empty.
+    """
+    hh = _household(db)
+    checking = _account(db, hh, "Checking", "checking")
+    _txn(db, hh, checking, date(2026, 9, 15), 5000)
+    _txn(db, hh, checking, date(2026, 10, 15), 5000)
+    _txn(db, hh, checking, date(2026, 10, 16), -800)
+    db.commit()
+
+    result = analytics.calculate_cash_flow(
+        db, hh.id, start_date=date(2026, 1, 1), end_date=date(2026, 12, 31)
+    )
+    m = result["metrics"]
+    assert m["income"] == 10000.0
+    assert m["months_in_range"] == 12
+    assert m["months_with_data"] == 2
+    assert m["coverage_start"] == "2026-09-15"
+    assert m["coverage_end"] == "2026-10-16"
+    assert m["missing_months"][:2] == ["2026-01", "2026-02"]
+    assert "2026-09" not in m["missing_months"]
+    assert m["months_with_income"] == 2
+    assert m["income_starts"] == "2026-09-15"
+    assert any("2 of 12 months" in caveat for caveat in result["caveats"])
+
+    # Savings rate carries the same coverage, since it is read side by side.
+    rate = analytics.calculate_savings_rate(
+        db, hh.id, start_date=date(2026, 1, 1), end_date=date(2026, 12, 31)
+    )
+    assert rate["metrics"]["months_with_data"] == 2
+
+    # A range fully inside the covered stretch reports full coverage.
+    full = analytics.calculate_cash_flow(
+        db, hh.id, start_date=date(2026, 9, 1), end_date=date(2026, 10, 31)
+    )
+    assert full["metrics"]["months_with_data"] == 2
+    assert full["metrics"]["missing_months"] == []
+    assert not any("undercounted" in caveat for caveat in full["caveats"])
+
+
+def test_income_allocation_year_bucket_states_its_window(db):
+    """A 'year' row built from a short range must not read as a calendar-year total."""
+    from app.analytics.income_allocation import calculate_income_allocation
+
+    household = _household(db)
+    checking = _account(db, household, "Checking", "checking")
+    _txn(db, household, checking, date(2026, 10, 1), 5000)
+    db.commit()
+
+    short = calculate_income_allocation(
+        db, household.id, start_date=date(2026, 9, 1), end_date=date(2026, 11, 27)
+    )
+    year_row = short["metrics"]["years"][0]
+    assert year_row["label"] == "2026"
+    assert year_row["window_label"] == "Sep 1 – Nov 27, 2026"
+    assert year_row["is_partial"] is True
+    assert any("not a full-year total" in c for c in year_row["caveats"])
+
+    full = calculate_income_allocation(
+        db, household.id, start_date=date(2026, 1, 1), end_date=date(2026, 12, 31)
+    )
+    full_year = full["metrics"]["years"][0]
+    assert full_year["window_label"] == "Jan 1 – Dec 31, 2026"
+    assert not any("not a full-year total" in c for c in full_year["caveats"])
+    assert full_year["income"] == short["metrics"]["years"][0]["income"]
+
+
+def test_allocation_counts_cash_side_brokerage_transfers_as_investments(db):
+    """A statement import can carry the brokerage outflow without the brokerage
+    leg; that money must show as wealth building, not vanish."""
+    from app.analytics.income_allocation import calculate_income_allocation
+    from app.models.transactions import Category
+
+    household = _household(db)
+    checking = _account(db, household, "Checking", "checking")
+    _account(db, household, "Brokerage", "brokerage")  # no brokerage-side rows
+    investments = Category(household_id=household.id, name="Investments", kind="transfer")
+    db.add(investments)
+    db.flush()
+
+    d = date(2026, 3, 2)
+    _txn(db, household, checking, d, 10000)
+    _txn(db, household, checking, d, -2500, transfer=True, category=investments)
+    db.commit()
+
+    result = calculate_income_allocation(
+        db, household.id, start_date=date(2026, 3, 1), end_date=date(2026, 3, 31)
+    )
+    period = result["metrics"]["months"][0]
+    assert period["investments"] == 2500
+    assert period["spending_total"] == 0
+    assert period["wealth_total"] == 2500

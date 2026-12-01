@@ -73,6 +73,33 @@ def test_owner_can_invite_member(client, db):
     assert member.household_id == uuid.UUID(owner["user"]["household_id"])
 
 
+def test_invite_does_not_swap_the_inviters_session(client, db):
+    """Regression: inviting used to overwrite the inviter's session cookie."""
+    owner = register_bootstrap(client)
+    client.headers.update(csrf_headers(client, owner))
+    before = client.get("/api/auth/me").json()
+
+    resp = client.post("/api/auth/register", json={
+        "email": "member@example.com",
+        "password": "correct-horse-battery",
+        "display_name": "Member",
+        "role": "member",
+    })
+    assert resp.status_code == 201
+    body = resp.json()
+    # No session for the invitee is minted in the inviter's browser.
+    assert "csrf_token" not in body
+    assert body["user"]["email"] == "member@example.com"
+
+    after = client.get("/api/auth/me").json()
+    assert after["id"] == before["id"]
+    assert after["email"] == "owner@example.com"
+
+    # The invitee can still log in with the password the owner set.
+    login(client, "member@example.com", "correct-horse-battery")
+    assert client.get("/api/auth/me").json()["email"] == "member@example.com"
+
+
 def test_login_logout_me(client):
     register_bootstrap(client)
     client.post("/api/auth/logout")
@@ -132,3 +159,14 @@ def test_csrf_required_for_mutations(client):
     register_bootstrap(client)
     resp = client.post("/api/accounts", json={"name": "X", "type": "checking"})
     assert resp.status_code == 403
+
+
+def test_new_household_starts_with_starter_categories(client):
+    """A household created through the public API must not start with an empty category list."""
+    data = register_bootstrap(client, email="starter@example.com")
+    assert data["user"]["role"] == "owner"
+
+    categories = client.get("/api/categories").json()
+    names = {c["name"] for c in categories}
+    assert {"Groceries", "Housing", "Subscriptions", "Salary"} <= names
+    assert all(c["kind"] in {"income", "expense", "transfer", "uncategorized"} for c in categories)

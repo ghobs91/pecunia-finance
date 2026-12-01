@@ -1,6 +1,7 @@
 """CSV parsing, deduplication, and idempotent imports."""
 
 import uuid
+from datetime import date
 from decimal import Decimal
 
 from app.imports.csv_import import (
@@ -242,3 +243,346 @@ def test_mapping_profiles_saved_and_reused(client, db):
     assert len(mappings) == 1
     assert mappings[0]["name"] == "My Bank"
     assert mappings[0]["config"]["date_format"] == "mdy"
+
+
+def test_commit_creates_merchant_from_description_when_there_is_no_payee(client, db):
+    """CSV files usually carry no payee column; merchants must still exist to be managed."""
+    from app.models.accounts import FinancialAccount
+    from app.models.transactions import Merchant
+    from app.models.transactions import Transaction as Txn
+
+    data = register_bootstrap(client)
+    client.headers.update(csrf_headers(client, data))
+    household_id = uuid.UUID(data["user"]["household_id"])
+    acct = FinancialAccount(household_id=household_id, name="Checking", type="checking")
+    db.add(acct)
+    db.commit()
+
+    config = {
+        "account_id": str(acct.id),
+        "columns": {"date": "Date", "description": "Description", "amount": "Amount"},
+        "date_format": "ymd",
+        "amount_mode": "signed",
+    }
+    rows = [{"Date": "2026-01-05", "Description": "POS PURCHASE SAFEWAY 1234", "Amount": "-87.43"}]
+    body = {"file_name": "a.csv", "config": config, "rows": rows}
+    assert client.post("/api/imports/commit", json=body).json()["rows_imported"] == 1
+
+    txn = db.query(Txn).one()
+    assert txn.payee is None
+    assert txn.original_description == "POS PURCHASE SAFEWAY 1234"
+    assert txn.merchant_id is not None
+    assert db.query(Merchant).one().normalized_name == "pos purchase safeway 1234"
+
+
+# --- Bank dialect coverage -------------------------------------------------
+#
+# PNC's "Download activity" export writes amounts as "- $480" / "+ $3619.22"
+# (sign token, space, dollar sign, no decimals on whole amounts). Before this
+# was handled, every row of a real 325-row statement failed with
+# "missing or unparseable amount".
+
+PNC_CSV = """Transaction Date,Transaction Description,Amount,Category
+"2026-11-25","LIPA DIRECTPAY ACH DEBIT xxxxxx0782","- $480","Utilities"
+"2026-11-25","MASTERCARD I-OSV PAYROLL082 ACH CREDIT 0OSV00LYbi","+ $3619.22","Paychecks"
+"2026-11-24","GREATER LONG ISL PAYROLL ACH CREDIT xxxxxxxx1968TJJ","+ $4464.61","Paychecks"
+"""
+
+
+def test_pnc_amount_dialect_is_parsed():
+    parsed = parse_csv_bytes(PNC_CSV.encode())
+    config = CsvMappingConfig(
+        columns={"date": "Transaction Date", "description": "Transaction Description",
+                 "amount": "Amount", "category": "Category"},
+        date_format="ymd", amount_mode="signed",
+    )
+    rows = [parse_row_to_raw(row, config, i + 1)[0] for i, row in enumerate(parsed.rows)]
+    assert [row.amount for row in rows] == [
+        Decimal("-480"),
+        Decimal("3619.22"),
+        Decimal("4464.61"),
+    ]
+    assert rows[0].posted_date.isoformat() == "2026-11-25"
+    assert rows[1].category_hint == "Paychecks"
+
+
+def test_amount_shapes_across_bank_dialects():
+    from app.imports.csv_import import _parse_amount
+
+    cases = {
+        "- $480": Decimal("-480"),
+        "+ $3619.22": Decimal("3619.22"),
+        "-$1,234.56": Decimal("-1234.56"),
+        "$1,234.56": Decimal("1234.56"),
+        "(87.43)": Decimal("-87.43"),
+        "87.43-": Decimal("-87.43"),
+        "45.00 CR": Decimal("45.00"),
+        "45.00 DR": Decimal("-45.00"),
+        "\u2212$15.00": Decimal("-15.00"),
+        "1 234.56": Decimal("1234.56"),
+        "": None,
+        "-": None,
+        "--": None,
+        "abc": None,
+    }
+    for raw, expected in cases.items():
+        assert _parse_amount(raw) == expected, raw
+
+
+def test_parse_date_accepts_trailing_time():
+    from app.imports.csv_import import _parse_date
+
+    assert _parse_date("01/15/2026 00:00:00", None).isoformat() == "2026-01-15"
+    assert _parse_date("2026-01-15T08:30:00", None).isoformat() == "2026-01-15"
+    assert _parse_date("'01/15/2026'", None).isoformat() == "2026-01-15"
+
+
+def test_csv_row_is_duplicate_of_connector_row_with_different_wording(client, db):
+    """A bank CSV imported after a connector sync must not twin the rows.
+
+    The bridge writes "Osv Payroll Mastercard" while the CSV says
+    "MASTERCARD I-OSV PAYROLL082 ACH CREDIT" — same money, different text, so
+    the description hash cannot see it. Amount + date is the safety net.
+    """
+    from app.models.accounts import FinancialAccount
+
+    data = register_bootstrap(client)
+    household_id = uuid.UUID(data["user"]["household_id"])
+    acct = FinancialAccount(household_id=household_id, name="Spend (3029)", type="checking")
+    db.add(acct)
+    db.commit()
+
+    synced = Transaction(
+        household_id=household_id,
+        account_id=acct.id,
+        posted_date=date(2026, 11, 24),
+        amount=Decimal("4464.61"),
+        payee="Osv Payroll Mastercard",
+        original_description="ACH CREDIT 0OSV00LYbi",
+        status="posted",
+        is_transfer=False,
+        dedupe_hash="connector-hash",
+    )
+    db.add(synced)
+    db.commit()
+
+    config = CsvMappingConfig(
+        account_id=str(acct.id),
+        columns={"date": "Date", "description": "Description", "amount": "Amount"},
+        date_format="ymd", amount_mode="signed",
+    )
+    rows = [{"Date": "2026-11-24", "Description": "GREATER LONG ISL PAYROLL ACH CREDIT 1968", "Amount": "+ $4464.61"}]
+    # Same day, same amount, one day of slack applies to the *other* direction.
+    preview = preview_rows(["Date", "Description", "Amount"], rows, config, household_id, db)
+    assert preview["rows"][0]["status"] == "duplicate"
+    assert preview["rows"][0]["matched_transaction_id"] == str(synced.id)
+
+    late = [{"Date": "2026-11-20", "Description": "SOMETHING ELSE ENTIRELY", "Amount": "+ $4464.61"}]
+    preview2 = preview_rows(["Date", "Description", "Amount"], late, config, household_id, db)
+    assert preview2["rows"][0]["status"] == "new"
+
+
+def test_bank_category_hint_marks_internal_movements(client, db):
+    """PNC labels card payments / transfers / trades; those are not spending."""
+    from app.models.accounts import FinancialAccount
+
+    data = register_bootstrap(client)
+    client.headers.update(csrf_headers(client, data))
+    household_id = uuid.UUID(data["user"]["household_id"])
+    acct = FinancialAccount(household_id=household_id, name="Spend (3029)", type="checking")
+    db.add(acct)
+    db.commit()
+
+    rows = [
+        {"Transaction Date": "2026-02-13", "Transaction Description": "GREATER LONG ISL PAYROLL ACH CREDIT",
+         "Amount": "+ $4464.61", "Category": "Paychecks"},
+        {"Transaction Date": "2026-02-14", "Transaction Description": "CHASE CARD AUTOPAY",
+         "Amount": "- $1200", "Category": "Credit Card Payments"},
+        {"Transaction Date": "2026-02-15", "Transaction Description": "ONLINE TRANSFER TO SAVINGS",
+         "Amount": "- $500", "Category": "Transfers"},
+        {"Transaction Date": "2026-02-16", "Transaction Description": "LIPA DIRECTPAY ACH DEBIT",
+         "Amount": "- $480", "Category": "Utilities"},
+        {"Transaction Date": "2026-02-17", "Transaction Description": "VANGUARD BUY",
+         "Amount": "- $1000", "Category": "Securities Trades"},
+    ]
+    payload = {
+        "file_name": "pnc.csv",
+        "config": {
+            "account_id": str(acct.id),
+            "columns": {"date": "Transaction Date", "description": "Transaction Description",
+                        "amount": "Amount", "category": "Category"},
+            "date_format": "ymd",
+            "amount_mode": "signed",
+        },
+        "rows": rows,
+    }
+    result = client.post("/api/imports/commit", json=payload).json()
+    assert result["rows_imported"] == 5
+
+    stored = {t.original_description: t for t in db.query(Transaction).all()}
+    assert stored["GREATER LONG ISL PAYROLL ACH CREDIT"].is_transfer is False
+    # A card payment is a bill, not an internal transfer: it only stops counting
+    # as spending when the card's own account is in the ledger and the pair
+    # matcher flags both legs.
+    assert stored["CHASE CARD AUTOPAY"].is_transfer is False
+    assert stored["CHASE CARD AUTOPAY"].category.name == "Bill Payments"
+    assert stored["ONLINE TRANSFER TO SAVINGS"].is_transfer is True
+    assert stored["ONLINE TRANSFER TO SAVINGS"].category.name == "Internal Transfer"
+    assert stored["LIPA DIRECTPAY ACH DEBIT"].is_transfer is False
+    # A brokerage contribution is not spending, and it is named for what it is.
+    assert stored["VANGUARD BUY"].is_transfer is True
+    assert stored["VANGUARD BUY"].category.name == "Investments"
+    assert stored["VANGUARD BUY"].category.kind == "transfer"
+    # The payroll row is recognised as income on the import path (via the bank's
+    # "Paychecks" hint, which maps to Salary).
+    assert stored["GREATER LONG ISL PAYROLL ACH CREDIT"].category_source == "import"
+
+
+def test_bank_category_hint_maps_to_household_category(client, db):
+    """PNC tags each row; 'Utilities' should land in the household's Utilities."""
+    from app.models.accounts import FinancialAccount
+    from app.models.transactions import Category
+
+    data = register_bootstrap(client)
+    client.headers.update(csrf_headers(client, data))
+    household_id = uuid.UUID(data["user"]["household_id"])
+    acct = FinancialAccount(household_id=household_id, name="Spend (3029)", type="checking")
+    db.add(acct)
+    db.commit()
+
+    rows = [
+        {"Transaction Date": "2026-02-02", "Transaction Description": "LIPA DIRECTPAY ACH DEBIT",
+         "Amount": "- $480", "Category": "Utilities"},
+        {"Transaction Date": "2026-02-03", "Transaction Description": "VERIZON PAYMENTREC ACH",
+         "Amount": "- $34.99", "Category": "Phone"},
+        {"Transaction Date": "2026-02-04", "Transaction Description": "REGULAR PAYMENT",
+         "Amount": "- $2,500", "Category": "Mortgage"},
+        {"Transaction Date": "2026-02-05", "Transaction Description": "IRS USATAXPYMT ACH",
+         "Amount": "- $3,310.02", "Category": "Taxes"},
+        {"Transaction Date": "2026-02-06", "Transaction Description": "GREATER LONG ISL PAYROLL",
+         "Amount": "+ $4464.61", "Category": "Paychecks"},
+        {"Transaction Date": "2026-02-07", "Transaction Description": "SOMETHING VAGUE",
+         "Amount": "- $20", "Category": "Other Expenses"},
+    ]
+    payload = {
+        "file_name": "pnc.csv",
+        "config": {
+            "account_id": str(acct.id),
+            "columns": {"date": "Transaction Date", "description": "Transaction Description",
+                        "amount": "Amount", "category": "Category"},
+            "date_format": "ymd",
+            "amount_mode": "signed",
+        },
+        "rows": rows,
+    }
+    assert client.post("/api/imports/commit", json=payload).json()["rows_imported"] == 6
+
+    categories = {c.name: c for c in db.query(Category).filter_by(household_id=household_id)}
+    stored = {t.original_description: t for t in db.query(Transaction).all()}
+    expected = {
+        "LIPA DIRECTPAY ACH DEBIT": "Utilities",
+        "VERIZON PAYMENTREC ACH": "Internet & Phone",
+        "REGULAR PAYMENT": "Housing",
+        "IRS USATAXPYMT ACH": "Taxes",
+        "GREATER LONG ISL PAYROLL": "Salary",
+    }
+    for description, name in expected.items():
+        assert stored[description].category_id == categories[name].id, description
+        assert stored[description].category_source == "import"
+    # Taxes does not exist in the starter set and is created on demand.
+    assert categories["Taxes"].kind == "expense"
+    # A hint with no counterpart is left alone rather than forced.
+    assert stored["SOMETHING VAGUE"].category_id is None
+    assert stored["SOMETHING VAGUE"].category_source == "none"
+
+
+def test_user_category_is_not_replaced_by_a_bank_hint(client, db):
+    """A rule or a manual choice outranks the bank's label."""
+    from sqlalchemy import select
+
+    from app.models.accounts import FinancialAccount
+    from app.models.transactions import CategorizationRule, Category
+
+    data = register_bootstrap(client)
+    client.headers.update(csrf_headers(client, data))
+    household_id = uuid.UUID(data["user"]["household_id"])
+    acct = FinancialAccount(household_id=household_id, name="Spend (3029)", type="checking")
+    utilities = db.scalar(
+        select(Category).where(Category.household_id == household_id, Category.name == "Utilities")
+    )
+    insurance = db.scalar(
+        select(Category).where(Category.household_id == household_id, Category.name == "Insurance")
+    )
+    assert utilities is not None and insurance is not None
+    db.add(acct)
+    db.add(CategorizationRule(household_id=household_id, description_pattern="lipa",
+                              category_id=insurance.id, priority=10))
+    db.commit()
+
+    payload = {
+        "file_name": "pnc.csv",
+        "config": {
+            "account_id": str(acct.id),
+            "columns": {"date": "Transaction Date", "description": "Transaction Description",
+                        "amount": "Amount", "category": "Category"},
+            "date_format": "ymd",
+            "amount_mode": "signed",
+        },
+        "rows": [{"Transaction Date": "2026-02-02", "Transaction Description": "LIPA DIRECTPAY",
+                  "Amount": "- $480", "Category": "Utilities"}],
+    }
+    client.post("/api/imports/commit", json=payload)
+    txn = db.query(Transaction).filter_by(original_description="LIPA DIRECTPAY").one()
+    assert txn.category_id == insurance.id
+    assert txn.category_source == "system"
+
+
+def test_duplicate_rows_take_the_bank_category_when_the_connector_left_it_blank(client, db):
+    """A connector row with no category must not stay blank just because the CSV
+    row describing the same transaction was classified as a duplicate."""
+    from decimal import Decimal
+
+    from app.models.accounts import FinancialAccount
+
+    data = register_bootstrap(client)
+    client.headers.update(csrf_headers(client, data))
+    household_id = uuid.UUID(data["user"]["household_id"])
+    acct = FinancialAccount(household_id=household_id, name="Spend (3029)", type="checking")
+    db.add(acct)
+    db.commit()
+
+    existing = Transaction(
+        household_id=household_id,
+        account_id=acct.id,
+        posted_date=date(2026, 4, 14),
+        amount=Decimal("-3310.02"),
+        payee="IRS",
+        original_description="IRS USATAXPYMT",
+        status="posted",
+        is_transfer=False,
+        category_source="none",
+    )
+    db.add(existing)
+    db.commit()
+
+    payload = {
+        "file_name": "taxes.csv",
+        "config": {
+            "account_id": str(acct.id),
+            "columns": {"date": "Transaction Date", "description": "Transaction Description",
+                        "amount": "Amount", "category": "Category"},
+            "date_format": "ymd",
+            "amount_mode": "signed",
+        },
+        "rows": [
+            {"Transaction Date": "2026-04-15", "Transaction Description": "IRS USATAXPYMT 3103143509071",
+             "Amount": "- $3310.02", "Category": "Taxes"},
+        ],
+    }
+    result = client.post("/api/imports/commit", json=payload).json()
+    assert result["rows_duplicate"] == 1
+    assert result["rows_imported"] == 0
+
+    db.refresh(existing)
+    assert existing.category_source == "import"
+    assert existing.category is not None and existing.category.name == "Taxes"

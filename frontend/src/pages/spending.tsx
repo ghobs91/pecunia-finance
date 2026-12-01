@@ -2,9 +2,15 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { CHART_COLORS, Donut, TimeSeriesBar } from "@/components/charts";
-import { Sankey } from "@/components/sankey";
-import { buildCategoriesToMerchants, buildIncomeToCategories } from "@/lib/sankey";
+import { Sankey, type SankeyDrilldown } from "@/components/sankey";
+import {
+  buildCategoriesToMerchants,
+  buildIncomeToCategories,
+  buildMerchantBreakdown,
+} from "@/lib/sankey";
+import { summarizeCoverage } from "@/lib/coverage";
 import { useDateRange } from "@/components/date-range-picker";
+import { BudgetsPanel } from "@/components/budgets-panel";
 import { SectionCard } from "@/components/stat-card";
 import { Alert, CaveatList } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -15,6 +21,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fmtDate, fmtMoney, fmtMonthShort, fmtPct, signClass } from "@/lib/format";
 import type { SpendingResponse, Transaction } from "@/lib/types";
+import { PageHeader } from "@/components/page-header";
 
 interface MonthlySeries {
   metrics: {
@@ -26,7 +33,18 @@ interface MonthlySeries {
 }
 
 interface CashFlowResult {
-  metrics: { income: number | null; expenses: number | null; net_cash_flow: number | null };
+  metrics: {
+    income: number | null;
+    expenses: number | null;
+    net_cash_flow: number | null;
+    coverage_start?: string | null;
+    coverage_end?: string | null;
+    months_in_range?: number;
+    months_with_data?: number;
+    months_with_income?: number;
+    income_starts?: string | null;
+    missing_months?: string[];
+  };
 }
 
 interface CategoryMerchantFlowsResult {
@@ -50,7 +68,8 @@ export default function SpendingPage() {
 
   const monthly = useQuery({
     queryKey: ["monthly-cats", start, end],
-    queryFn: () => api.get<MonthlySeries>(`/analytics/spending/monthly-by-category?start=${start}&end=${end}`),
+    queryFn: () =>
+      api.get<MonthlySeries>(`/analytics/spending/monthly-by-category?start=${start}&end=${end}`),
   });
 
   const cashFlow = useQuery({
@@ -60,7 +79,10 @@ export default function SpendingPage() {
 
   const flows = useQuery({
     queryKey: ["sankey-flows", start, end],
-    queryFn: () => api.get<CategoryMerchantFlowsResult>(`/analytics/spending/category-merchant-flows?start=${start}&end=${end}`),
+    queryFn: () =>
+      api.get<CategoryMerchantFlowsResult>(
+        `/analytics/spending/category-merchant-flows?start=${start}&end=${end}`,
+      ),
   });
 
   const incomeSankey = useMemo(
@@ -71,6 +93,17 @@ export default function SpendingPage() {
     () => buildCategoriesToMerchants(flows.data?.metrics.flows ?? []),
     [flows.data],
   );
+
+  // Clicking a category band focuses it and lists every merchant behind it —
+  // the overview graphs only have room for a few, this view has them all.
+  const sankeyDrilldown = useMemo<SankeyDrilldown | undefined>(() => {
+    const flowRows = flows.data?.metrics.flows ?? [];
+    if (flowRows.length === 0) return undefined;
+    return (node) => {
+      if (node.drillKey === undefined) return null;
+      return buildMerchantBreakdown(node.drillKey, flowRows, { displayName: node.name });
+    };
+  }, [flows.data]);
 
   const drillTxns = useQuery({
     queryKey: ["drill", drillCategory?.id, start, end],
@@ -98,14 +131,16 @@ export default function SpendingPage() {
 
   const cats = data.by_category.metrics.categories;
   const merchants = data.by_merchant.metrics.merchants;
-  const growth = (data.growth.metrics.growth_by_category as {
-    category_id: string;
-    category_name: string;
-    current: number;
-    comparison: number;
-    delta: number;
-    pct_change: number | null;
-  }[]) ?? [];
+  const growth =
+    (data.growth.metrics.growth_by_category as {
+      category_id: string;
+      category_name: string;
+      current: number;
+      comparison: number;
+      delta: number;
+      pct_change: number | null;
+    }[]) ?? [];
+  const coverage = summarizeCoverage(cashFlow.data?.metrics, cashFlow.data?.metrics.income ?? null);
   const total = data.by_category.metrics.total_spending;
   const essential = cats.filter((c) => c.is_essential).reduce((s, c) => s + c.total, 0);
 
@@ -128,13 +163,20 @@ export default function SpendingPage() {
 
   return (
     <>
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">Spending</h1>
-        <p className="text-sm text-muted-foreground">
-          {start} → {end} · Total {fmtMoney(total)} · Essential {fmtMoney(essential)} (
-          {fmtPct(total ? essential / total : null, 0)})
-        </p>
-      </div>
+      <PageHeader
+        section="Plan"
+        title="Spending"
+        description={
+          <>
+            {start} → {end} · Total <span data-money>{fmtMoney(total)}</span> · Essential{" "}
+            <span data-money>{fmtMoney(essential)}</span> ({fmtPct(total ? essential / total : null, 0)})
+          </>
+        }
+      />
+
+      <BudgetsPanel />
+
+      {coverage.headline && <Alert variant="warning">{coverage.headline}</Alert>}
 
       <SectionCard
         title="Spending flows"
@@ -151,7 +193,7 @@ export default function SpendingPage() {
               <Alert variant="warning">{incomeSankey.caveats[0]}</Alert>
             ) : (
               <>
-                <Sankey graph={incomeSankey} />
+                <Sankey graph={incomeSankey} drilldown={sankeyDrilldown} rootLabel="All flows" />
                 <CaveatList caveats={incomeSankey.caveats} />
               </>
             )}
@@ -161,7 +203,7 @@ export default function SpendingPage() {
               <Alert variant="warning">{merchantSankey.caveats[0]}</Alert>
             ) : (
               <>
-                <Sankey graph={merchantSankey} />
+                <Sankey graph={merchantSankey} drilldown={sankeyDrilldown} rootLabel="All flows" />
                 <CaveatList caveats={[...merchantSankey.caveats, ...(flows.data?.caveats ?? [])]} />
               </>
             )}
@@ -174,7 +216,12 @@ export default function SpendingPage() {
         subtitle={monthly.data?.methodology ?? ""}
         className="col-span-full"
       >
-        <TimeSeriesBar data={trendSeries.series} xKey="label" series={[...chartSeries, { key: "other", label: "Other", color: "#94a3b8" }]} height={320} />
+        <TimeSeriesBar
+          data={trendSeries.series}
+          xKey="label"
+          series={[...chartSeries, { key: "other", label: "Other", color: "#94a3b8" }]}
+          height={320}
+        />
         <CaveatList caveats={monthly.data?.caveats ?? []} />
       </SectionCard>
 
@@ -205,7 +252,9 @@ export default function SpendingPage() {
                         {c.is_essential && <Badge variant="secondary">essential</Badge>}
                       </span>
                     </TableCell>
-                    <TableCell className="text-right tabular-nums">{fmtMoney(c.total)}</TableCell>
+                    <TableCell data-money className="text-right tabular-nums">
+                      {fmtMoney(c.total)}
+                    </TableCell>
                     <TableCell className="text-right tabular-nums">{fmtPct(c.share_of_spending)}</TableCell>
                   </TableRow>
                 ))}
@@ -228,7 +277,9 @@ export default function SpendingPage() {
                 {merchants.slice(0, 12).map((m) => (
                   <TableRow key={m.merchant_id ?? m.merchant_name}>
                     <TableCell>{m.merchant_name}</TableCell>
-                    <TableCell className="text-right tabular-nums">{fmtMoney(m.total)}</TableCell>
+                    <TableCell data-money className="text-right tabular-nums">
+                      {fmtMoney(m.total)}
+                    </TableCell>
                     <TableCell className="text-right tabular-nums">{fmtPct(m.share_of_spending)}</TableCell>
                   </TableRow>
                 ))}
@@ -248,25 +299,33 @@ export default function SpendingPage() {
                       {fmtMoney(g.delta)}
                     </span>
                     <Badge variant={g.delta > 0 ? "negative" : g.delta < 0 ? "positive" : "secondary"}>
-                      {g.pct_change !== null ? `${g.pct_change > 0 ? "+" : ""}${(g.pct_change * 100).toFixed(0)}%` : "new"}
+                      {g.pct_change !== null
+                        ? `${g.pct_change > 0 ? "+" : ""}${(g.pct_change * 100).toFixed(0)}%`
+                        : "new"}
                     </Badge>
                   </div>
                 </div>
               ))}
-              {growth.length === 0 && <p className="text-sm text-muted-foreground">No comparison data available.</p>}
+              {growth.length === 0 && (
+                <p className="text-sm text-muted-foreground">No comparison data available.</p>
+              )}
             </div>
           </SectionCard>
         </div>
       </div>
 
       {fastestGrowing.length > 0 && (
-        <SectionCard title="Fastest-growing categories" subtitle="Ranked by percentage change vs the equivalent previous period">
+        <SectionCard
+          title="Fastest-growing categories"
+          subtitle="Ranked by percentage change vs the equivalent previous period"
+        >
           <div className="grid gap-2 sm:grid-cols-3">
             {fastestGrowing.map((g) => (
               <div key={g.category_id} className="rounded-lg border p-3">
                 <div className="text-sm font-medium">{g.category_name}</div>
                 <div className="mt-1 text-lg font-semibold text-negative tabular-nums">
-                  +{fmtPct(g.pct_change, 0)}
+                  {g.pct_change !== null && g.pct_change > 0 ? "+" : ""}
+                  {fmtPct(g.pct_change, 0)}
                 </div>
                 <div className="text-xs text-muted-foreground">
                   {fmtMoney(g.comparison)} → {fmtMoney(g.current)}
@@ -312,7 +371,9 @@ export default function SpendingPage() {
                       <TableCell className="max-w-[300px] truncate text-muted-foreground">
                         {t.original_description ?? "—"}
                       </TableCell>
-                      <TableCell className="text-right tabular-nums text-negative">{fmtMoney(t.amount)}</TableCell>
+                      <TableCell data-money className="text-right tabular-nums text-negative">
+                        {fmtMoney(t.amount)}
+                      </TableCell>
                     </TableRow>
                   ))}
                   {drillTxns.data?.length === 0 && (

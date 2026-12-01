@@ -10,6 +10,7 @@ from app.models.investments import (
 )
 from app.models.llm import AnalysisReport, LlmConversation, LlmMessage, LlmToolAuditLog
 from app.models.planning import AssetAllocationTarget, CashReservePolicy, FinancialGoal
+from app.models.properties import Property, PropertyValuation
 from app.models.transactions import (
     CategorizationRule,
     Category,
@@ -40,6 +41,8 @@ __all__ = [
     "LlmMessage",
     "LlmToolAuditLog",
     "Merchant",
+    "Property",
+    "PropertyValuation",
     "RecurringTransactionRule",
     "Session",
     "Transaction",

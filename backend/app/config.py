@@ -42,6 +42,9 @@ class Settings(BaseSettings):
 
     # SimpleFIN connector
     simplefin_base_url: str = "https://beta-bridge.simplefin.org"
+    # How far back a first sync (and a sync after a long gap) reaches. The
+    # bridge only keeps recent history and caps a request at 90 days.
+    simplefin_lookback_days: int = 180
 
     # Seed / demo
     seed_demo: bool = True

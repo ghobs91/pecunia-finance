@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, Uuid, func
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import JSON
 
@@ -77,3 +77,31 @@ class AnalysisReport(Base):
         ForeignKey("user.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LlmEndpoint(Base):
+    """A locally running model server the analyst may use.
+
+    One row per server the household has configured (LM Studio, Ollama,
+    llama.cpp, vLLM, Unsloth behind any of those). Exactly one row is
+    `is_active` at a time; when no row exists the environment defaults
+    (OLLAMA_URL / OLLAMA_MODEL) are used, so existing installs keep working.
+    """
+
+    __tablename__ = "llm_endpoint"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    # "openai_compatible" (LM Studio, llama.cpp, vLLM, Jan, Unsloth…) or "ollama".
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="openai_compatible")
+    base_url: Mapped[str] = mapped_column(String(300), nullable=False)
+    model: Mapped[str] = mapped_column(String(160), nullable=False)
+    # Optional bearer token, encrypted at rest; local servers usually need none.
+    api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    temperature: Mapped[float] = mapped_column(Float, nullable=False, default=0.2)
+    timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=120)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

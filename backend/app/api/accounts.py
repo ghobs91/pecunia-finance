@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import date
+from datetime import timedelta as _timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
@@ -20,13 +21,17 @@ from app.schemas.accounts import (
     CategoryUpdate,
     InstitutionCreate,
     InstitutionOut,
+    InstitutionUpdate,
     MerchantOut,
+    SnapshotBackfillRequest,
+    SnapshotBackfillResponse,
     SnapshotCreate,
     SnapshotOut,
 )
 from app.schemas.common import Message
 from app.security.csrf import enforce_csrf
 from app.security.deps import get_current_user, require_member
+from app.services.snapshots import backfill_daily_snapshots
 
 router = APIRouter(tags=["accounts"])
 
@@ -56,6 +61,32 @@ def list_accounts(db: Session = Depends(get_db), user: User = Depends(get_curren
     return [account_out(a) for a in rows]
 
 
+def _normalize_liability_balance(account_type: str, balance: float | None) -> float | None:
+    """Enforce the canonical sign convention on write.
+
+    Users enter "amount owed" as a positive number for credit cards, loans,
+    and mortgages; the canonical store keeps liabilities negative. A
+    negative liability value (credit balance) is kept as-is.
+    """
+    if balance is None:
+        return None
+    if account_type in {"credit_card", "loan", "mortgage", "other_liability"} and balance > 0:
+        return -balance
+    return balance
+
+
+def _flip_balance_for_type_change(account_type: str, balance: float) -> float:
+    """When an account's type changes, flip the stored balance to match the
+    new type's polarity: liabilities hold amounts owed (negative), assets
+    hold amounts owned (positive)."""
+    is_liability = account_type in {"credit_card", "loan", "mortgage", "other_liability"}
+    if is_liability and balance > 0:
+        return -balance
+    if not is_liability and balance < 0:
+        return -balance
+    return balance
+
+
 @router.post("/accounts", response_model=AccountOut, status_code=201)
 def create_account(
     payload: AccountCreate,
@@ -64,7 +95,9 @@ def create_account(
     user: User = Depends(require_member),
 ) -> AccountOut:
     enforce_csrf(request)
-    acct = FinancialAccount(household_id=user.household_id, **payload.model_dump())
+    data = payload.model_dump()
+    data["current_balance"] = _normalize_liability_balance(data["type"], data["current_balance"])
+    acct = FinancialAccount(household_id=user.household_id, **data)
     db.add(acct)
     db.commit()
     return account_out(acct)
@@ -82,8 +115,16 @@ def update_account(
     acct = db.get(FinancialAccount, account_id)
     if acct is None or acct.household_id != user.household_id:
         raise HTTPException(404, "Account not found")
-    for key, value in payload.model_dump(exclude_unset=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+    new_type = changes.get("type", acct.type)
+    for key, value in changes.items():
+        if key == "current_balance":
+            value = _normalize_liability_balance(new_type, value)
         setattr(acct, key, value)
+    # If the type itself changed, re-normalize the stored balance sign to
+    # stay consistent with the canonical convention.
+    if "type" in changes and acct.current_balance is not None:
+        acct.current_balance = _flip_balance_for_type_change(new_type, float(acct.current_balance))
     db.commit()
     return account_out(acct)
 
@@ -127,6 +168,25 @@ def create_institution(
     enforce_csrf(request)
     inst = Institution(household_id=user.household_id, **payload.model_dump())
     db.add(inst)
+    db.commit()
+    return InstitutionOut.model_validate(inst)
+
+
+@router.patch("/institutions/{institution_id}", response_model=InstitutionOut)
+def update_institution(
+    institution_id: uuid.UUID,
+    payload: InstitutionUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_member),
+) -> InstitutionOut:
+    """Rename an institution (e.g. a connector named after one of its banks)."""
+    enforce_csrf(request)
+    inst = db.get(Institution, institution_id)
+    if inst is None or inst.household_id != user.household_id:
+        raise HTTPException(404, "Institution not found")
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        setattr(inst, key, value)
     db.commit()
     return InstitutionOut.model_validate(inst)
 
@@ -209,6 +269,27 @@ def list_merchants(
 
 
 # ---- Balance snapshots --------------------------------------------------------------
+
+
+@router.post("/accounts/snapshots/backfill", response_model=SnapshotBackfillResponse)
+def backfill_snapshots(
+    payload: SnapshotBackfillRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_member),
+) -> SnapshotBackfillResponse:
+    """Build daily balance snapshots from transaction history.
+
+    Idempotent — existing snapshots are never overwritten. This is what gives
+    CSV-imported households a net-worth history without a connected bank.
+    """
+    enforce_csrf(request)
+    end = payload.end or date.today()
+    start = payload.start or (end - _timedelta(days=max(1, payload.days) - 1))
+    summary = backfill_daily_snapshots(
+        db, user.household_id, start=start, end=end, days=payload.days
+    )
+    return SnapshotBackfillResponse(**summary)
 
 @router.get("/accounts/{account_id}/snapshots", response_model=list[SnapshotOut])
 def list_snapshots(

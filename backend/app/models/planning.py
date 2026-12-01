@@ -21,6 +21,11 @@ class FinancialGoal(Base):
     goal_type: Mapped[str] = mapped_column(String(30), default="custom", nullable=False)
     target_amount: Mapped[float | None] = mapped_column(Numeric(18, 2), nullable=True)
     target_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # Where the money for this goal actually sits. Progress is measured from
+    # this account's recorded balance; without it a goal has no measured value.
+    account_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("financial_account.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -64,3 +69,27 @@ class AssetAllocationTarget(Base):
     scope_account_types: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Budget(Base):
+    """A monthly spending ceiling for one category, or for all spending when
+    ``category_id`` is NULL."""
+
+    __tablename__ = "budget"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    household_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("household.id", ondelete="CASCADE"), index=True
+    )
+    category_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("category.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    amount: Mapped[float] = mapped_column(Numeric(18, 2), nullable=False)
+    period: Mapped[str] = mapped_column(String(20), default="monthly", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

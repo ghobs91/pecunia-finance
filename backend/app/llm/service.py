@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app import analytics
 from app.config import settings
 from app.llm.client import LlmUnavailableError, get_llm_client
+from app.services.llm_endpoints import resolve_config
 from app.llm.prompts import BRIEF_PROMPT_TEMPLATE
 from app.llm.tools import resolve_date_range
 from app.logging_conf import get_logger
@@ -54,7 +55,9 @@ async def chat(
         if conv is None or conv.household_id != household_id:
             raise ValueError("Conversation not found")
     else:
-        conv = LlmConversation(household_id=household_id, user_id=user.id, model=settings.ollama_model)
+        conv = LlmConversation(
+            household_id=household_id, user_id=user.id, model=resolve_config(db).model
+        )
         db.add(conv)
         db.flush()
         conv.title = (message[:60] + "…") if len(message) > 60 else message
@@ -65,7 +68,7 @@ async def chat(
     prior = conversation_messages(db, household_id, str(conv.id))
     history = [{"role": m.role, "content": m.content} for m in prior if m.role in {"user", "assistant"}]
 
-    client = get_llm_client()
+    client = get_llm_client(db)
     try:
         response = await client.chat_with_tools(
             messages=[*history, {"role": "user", "content": message}],
@@ -135,7 +138,7 @@ async def generate_financial_brief(
 ) -> dict:
     """Deterministic bundle → LLM narrative. Returns both; the bundle is the source of truth."""
     bundle = compute_brief_bundle(db, household_id, spec)
-    client = get_llm_client()
+    client = get_llm_client(db)
     try:
         response = await client.chat_with_tools(
             messages=[

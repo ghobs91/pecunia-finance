@@ -378,6 +378,16 @@ def seed(db: Session) -> bool:
                 "TRANSFER FROM CHECKING", c_transfer, is_transfer=True,
                 external_id=f"seed-sav-{running_ext}")
 
+        # Brokerage contribution (transfer): checking -> brokerage.
+        running_ext += 1
+        add_txn(checking, 25, offset, Decimal("-1200.00"), m_broker,
+                "TRANSFER TO BROKERAGE (INTERNAL)", c_transfer, is_transfer=True,
+                external_id=f"seed-brk-{running_ext}")
+        running_ext += 1
+        add_txn(brokerage, 25, offset, Decimal("1200.00"), m_broker,
+                "TRANSFER FROM CHECKING", c_transfer, is_transfer=True,
+                external_id=f"seed-brk-{running_ext}")
+
         # Savings interest.
         running_ext += 1
         add_txn(savings, 28, offset, Decimal(f"{RNG.uniform(28, 48):.2f}"), m_broker,

@@ -25,7 +25,6 @@ from sqlalchemy.orm import Session
 from app import analytics
 from app.logging_conf import get_logger
 from app.models.llm import LlmToolAuditLog
-from app.models.planning import FinancialGoal
 from app.models.transactions import Transaction
 
 log = get_logger("pecunia.llm.tools")
@@ -226,26 +225,22 @@ def _get_allocation_drift(db, household_id, _user_id, args) -> dict:
     return _compact(analytics.calculate_allocation_drift(db, household_id))
 
 
+def _get_investment_performance(db, household_id, _user_id, args) -> dict:
+    start, end = resolve_date_range(args.get("date_range"))
+    return _compact(analytics.calculate_investment_performance(
+        db, household_id, start=start, end=end
+    ))
+
+
+def _get_budget_status(db, household_id, _user_id, args) -> dict:
+    month = args.get("month")
+    parsed = date.fromisoformat(month) if month else None
+    return _compact(analytics.calculate_budget_status(db, household_id, month=parsed))
+
+
 def _get_financial_goals(db, household_id, _user_id, args) -> dict:
-    goals = db.scalars(select(FinancialGoal).where(FinancialGoal.household_id == household_id)).all()
-    return {
-        "calculation": "get_financial_goals",
-        "date_range": {"start": None, "end": datetime.now(UTC).date().isoformat()},
-        "metrics": {
-            "goals": [
-                {
-                    "id": str(g.id), "name": g.name, "goal_type": g.goal_type,
-                    "target_amount": float(g.target_amount) if g.target_amount else None,
-                    "target_date": g.target_date.isoformat() if g.target_date else None,
-                    "status": g.status, "notes": g.notes,
-                }
-                for g in goals
-            ]
-        },
-        "caveats": [],
-        "methodology": "Goal records as configured by the household.",
-        "included_accounts": [],
-    }
+    """Goals with measured progress, not just the configured targets."""
+    return _compact(analytics.calculate_goal_progress(db, household_id))
 
 
 def _get_data_quality_status(db, household_id, _user_id, args) -> dict:
@@ -265,6 +260,8 @@ TOOL_REGISTRY: dict[str, ToolFn] = {
     "get_net_worth_history": _get_net_worth_history,
     "get_asset_allocation": _get_asset_allocation,
     "get_allocation_drift": _get_allocation_drift,
+    "get_investment_performance": _get_investment_performance,
+    "get_budget_status": _get_budget_status,
     "get_financial_goals": _get_financial_goals,
     "get_data_quality_status": _get_data_quality_status,
 }
@@ -309,7 +306,9 @@ TOOL_DEFINITIONS: list[dict] = [
     {"name": "get_net_worth_history", "description": "Net worth time series over a date range.", "parameters": _schema("Net worth history.", {"date_range": _DATE_RANGE_SCHEMA, "interval": {"type": "string", "enum": ["daily", "weekly", "monthly", "quarterly"]}})},
     {"name": "get_asset_allocation", "description": "Current investable asset allocation by asset class and security.", "parameters": _schema("Asset allocation.", {})},
     {"name": "get_allocation_drift", "description": "Actual allocation vs user-configured targets (percentage-point drift).", "parameters": _schema("Allocation drift.", {})},
-    {"name": "get_financial_goals", "description": "The household's configured financial goals.", "parameters": _schema("Financial goals.", {})},
+    {"name": "get_budget_status", "description": "Monthly spending budgets compared with actual spending: spent, remaining, pace and over-budget flags.", "parameters": _schema("Budget status for a month (defaults to the current month).", {"month": {"type": "string", "description": "Any date in the month, YYYY-MM-DD. Omit for the current month."}})},
+    {"name": "get_investment_performance", "description": "Investment cost basis, unrealized and realized gains, contributions vs. market growth, and time- and money-weighted returns.", "parameters": _schema("Investment performance for a date range.", {"date_range": _DATE_RANGE_SCHEMA})},
+    {"name": "get_financial_goals", "description": "Financial goals with measured progress: target, current balance of the linked account, remaining amount, required monthly saving, recent average saving and on-track/behind/reached state.", "parameters": _schema("Financial goal progress.", {})},
     {"name": "get_data_quality_status", "description": "Data freshness and coverage report.", "parameters": _schema("Data quality.", {})},
 ]
 

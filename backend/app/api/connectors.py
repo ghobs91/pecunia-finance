@@ -1,9 +1,9 @@
 """Connector configuration, status, and manual sync.
 
-Credentials (e.g. the SimpleFIN setup token) are accepted here, encrypted
-at rest with ENCRYPTION_KEY, and never returned to any client. If no
-encryption key is configured, credentials are refused rather than stored
-in plaintext.
+Credentials (the SimpleFIN access URL, or a one-use setup token that is
+claimed here and never stored) are encrypted at rest with ENCRYPTION_KEY
+and never returned to any client. If no encryption key is configured,
+credentials are refused rather than stored in plaintext.
 """
 
 import uuid
@@ -13,8 +13,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.imports.providers import get_provider
+from app.imports.simplefin_provider import (
+    SimpleFinError,
+    _looks_like_access_url,
+    claim_setup_token,
+    split_access_url,
+)
 from app.logging_conf import get_logger
 from app.models.accounts import Institution
 from app.models.entities import User
@@ -22,17 +29,19 @@ from app.models.imports import ImportBatch
 from app.schemas.common import Message
 from app.security.csrf import enforce_csrf
 from app.security.deps import get_current_user, require_member
-from app.security.encryption import encrypt_json
+from app.security.encryption import decrypt_json, encrypt_json
 from app.services.sync import sync_institution
 
 log = get_logger("pecunia.connectors.api")
 router = APIRouter(prefix="/institutions", tags=["connectors"])
 
-SUPPORTED_CONNECTORS = {"simplefin": {"fields": ["setup_token", "base_url"]}}
+SUPPORTED_CONNECTORS = {"simplefin": {"fields": ["setup_token", "access_url", "base_url"]}}
 
 
 class ConnectorConfigRequest(BaseModel):
-    setup_token: str = Field(min_length=8, max_length=500)
+    """Either a one-use setup token (claimed now) or an access URL (already claimed)."""
+
+    setup_token: str = Field(min_length=8, max_length=2000)
     base_url: str | None = Field(default=None, max_length=255)
 
 
@@ -53,8 +62,34 @@ def set_connector_config(
 ) -> dict:
     enforce_csrf(request)
     inst = _institution(db, user.household_id, institution_id)
+    submitted = payload.setup_token.strip()
+
+    # Fail before claiming: a claim burns a single-use setup token, so refuse
+    # up front when we could not store the result.
+    if not settings.encryption_key:
+        raise HTTPException(
+            400,
+            "ENCRYPTION_KEY is not configured on the server; refusing to store credentials in plaintext",
+        )
+
+    # A pasted access URL is already claimed elsewhere (SimpleFIN access URLs are
+    # reusable, setup tokens are not) — store it as-is. Anything else is a setup
+    # token, which must be claimed exactly once, now, and then discarded.
+    if _looks_like_access_url(submitted):
+        access_url, claimed = submitted, False
+        try:
+            split_access_url(access_url)
+        except SimpleFinError as err:
+            raise HTTPException(400, str(err)) from err
+    else:
+        try:
+            access_url = claim_setup_token(submitted)
+        except SimpleFinError as err:
+            raise HTTPException(400, str(err)) from err
+        claimed = True
+
     try:
-        encrypted = encrypt_json({"setup_token": payload.setup_token, "base_url": payload.base_url})
+        encrypted = encrypt_json({"access_url": access_url, "base_url": payload.base_url})
     except ValueError as err:
         raise HTTPException(
             400,
@@ -63,8 +98,14 @@ def set_connector_config(
     inst.connector_type = "simplefin"
     inst.connector_config_encrypted = encrypted
     db.commit()
-    log.info("connector_config_saved", institution=str(inst.id), connector="simplefin")
-    return {"configured": True, "connector": "simplefin"}
+    log.info(
+        "connector_config_saved",
+        institution=str(inst.id),
+        connector="simplefin",
+        claimed=claimed,
+        host=split_access_url(access_url)[0],
+    )
+    return {"configured": True, "connector": "simplefin", "claimed": claimed}
 
 
 @router.get("/{institution_id}/connector-status")
@@ -81,10 +122,18 @@ def connector_status(
         .limit(1)
     )
     supported = inst.connector_type in SUPPORTED_CONNECTORS
+    credential = None
+    if inst.connector_config_encrypted:
+        try:
+            config = decrypt_json(inst.connector_config_encrypted)
+            credential = "access_url" if config.get("access_url") else "setup_token"
+        except ValueError:
+            credential = "unreadable"
     return {
         "institution_id": str(inst.id),
         "connector": inst.connector_type,
         "configured": bool(inst.connector_config_encrypted),
+        "credential": credential,
         "supported": supported,
         "last_sync": {
             "id": str(latest_batch.id),

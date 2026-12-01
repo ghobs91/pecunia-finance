@@ -1,4 +1,10 @@
-from app.llm.client import LlmUnavailableError, MockOllamaClient, OllamaClient, get_llm_client
+from app.llm.client import (
+    LlmUnavailableError,
+    MockOllamaClient,
+    OllamaClient,
+    OpenAICompatibleClient,
+    get_llm_client,
+)
 from app.llm.prompts import BRIEF_PROMPT_TEMPLATE, SYSTEM_PROMPT
 from app.llm.service import (
     chat,
@@ -20,6 +26,7 @@ __all__ = [
     "LlmUnavailableError",
     "MockOllamaClient",
     "OllamaClient",
+    "OpenAICompatibleClient",
     "SYSTEM_PROMPT",
     "TOOL_DEFINITIONS",
     "TOOL_REGISTRY",

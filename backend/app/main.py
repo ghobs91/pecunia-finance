@@ -21,9 +21,26 @@ log = get_logger("pecunia.main")
 _runner = build_job_runner()
 
 
+def _warn_about_undecryptable_secrets() -> None:
+    """Fail loudly if ENCRYPTION_KEY no longer matches what is stored.
+
+    Doing this at startup means a key rotation shows up in the log immediately,
+    instead of surfacing as a confusing "could not be decrypted" on first sync.
+    """
+    try:
+        from app.database import SessionLocal
+        from app.security.encryption import audit_stored_secrets
+
+        with SessionLocal() as db:
+            audit_stored_secrets(db)
+    except Exception as exc:  # never block startup over a diagnostic
+        log.warning("secret_audit_skipped", error=str(exc))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     log.info("starting_up", env=settings.env, llm_mock=settings.llm_mock_mode)
+    _warn_about_undecryptable_secrets()
     _runner.start()
     yield
     _runner.shutdown()

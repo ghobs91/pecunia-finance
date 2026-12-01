@@ -16,6 +16,13 @@ from app.config import settings
 from app.llm.prompts import SYSTEM_PROMPT
 from app.llm.tools import execute_tool, ollama_tool_definitions
 from app.logging_conf import get_logger
+from app.services.llm_endpoints import (
+    OLLAMA,
+    EndpointConfig,
+    chat_url,
+    env_config,
+    resolve_config,
+)
 
 log = get_logger("pecunia.llm.client")
 
@@ -50,10 +57,14 @@ class MockOllamaClient:
 
 
 class OllamaClient:
-    def __init__(self, base_url: str | None = None, model: str | None = None):
-        self.base_url = (base_url or settings.ollama_url).rstrip("/")
-        self.model = model or settings.ollama_model
-        self.timeout = settings.ollama_timeout
+    """Ollama's native API. Kept because it exposes tool calling for more
+    models than Ollama's own OpenAI shim does."""
+
+    def __init__(self, config: EndpointConfig | None = None):
+        config = config or env_config()
+        self.base_url = config.base_url.rstrip("/")
+        self.model = config.model
+        self.timeout = config.timeout_seconds
 
     async def _chat_once(self, messages: list[dict], tools: list[dict] | None) -> dict:
         payload: dict[str, Any] = {
@@ -127,7 +138,121 @@ class OllamaClient:
         }
 
 
-def get_llm_client():
+class OpenAICompatibleClient:
+    """Any server that speaks OpenAI's chat-completions API.
+
+    That is LM Studio, llama.cpp's `server`, vLLM, Jan, LocalAI — and Unsloth,
+    whose models are served through one of those. Tool definitions are already
+    in OpenAI's `{"type": "function", ...}` shape, so the analyst's tool belt
+    works unchanged.
+    """
+
+    def __init__(self, config: EndpointConfig):
+        self.config = config
+        self.base_url = config.base_url.rstrip("/")
+        self.model = config.model
+        self.timeout = config.timeout_seconds
+        self.temperature = config.temperature
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.config.api_key:
+            headers["Authorization"] = f"Bearer {self.config.api_key}"
+        return headers
+
+    async def _chat_once(self, messages: list[dict], tools: list[dict] | None) -> dict:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            "temperature": self.temperature,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        url = chat_url(self.config)
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.post(url, json=payload, headers=self._headers())
+                if resp.status_code >= 400:
+                    detail = " ".join((resp.text or "").split())[:300]
+                    raise LlmUnavailableError(
+                        f"{url} answered HTTP {resp.status_code}: {detail}"
+                    )
+                return resp.json()
+        except httpx.HTTPError as exc:
+            raise LlmUnavailableError(f"No model server at {url}: {exc}") from exc
+
+    async def chat_with_tools(
+        self,
+        *,
+        messages: list[dict],
+        household_id,
+        user_id,
+        db,
+        conversation_id=None,
+    ) -> dict:
+        tool_defs = ollama_tool_definitions()
+        history = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
+
+        for _ in range(MAX_TOOL_ITERATIONS):
+            response = await self._chat_once(history, tool_defs)
+            choices = response.get("choices") or []
+            message = (choices[0].get("message") if choices else None) or {}
+            tool_calls = message.get("tool_calls") or []
+
+            if not tool_calls:
+                return {"content": message.get("content") or "", "tool_calls_made": []}
+
+            history.append(
+                {
+                    "role": "assistant",
+                    "content": message.get("content") or "",
+                    "tool_calls": tool_calls,
+                }
+            )
+            made: list[str] = []
+            for call in tool_calls:
+                fn = call.get("function") or {}
+                name = fn.get("name", "")
+                try:
+                    arguments = fn.get("arguments") or {}
+                    if isinstance(arguments, str):
+                        arguments = json.loads(arguments or "{}")
+                except json.JSONDecodeError:
+                    arguments = {}
+                result = execute_tool(
+                    db,
+                    tool_name=name,
+                    arguments=arguments,
+                    household_id=household_id,
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                )
+                made.append(name)
+                history.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.get("id") or name,
+                        "name": name,
+                        "content": json.dumps(result, default=str),
+                    }
+                )
+
+        response = await self._chat_once(history, None)
+        choices = response.get("choices") or []
+        message = (choices[0].get("message") if choices else None) or {}
+        return {"content": message.get("content") or "", "tool_calls_made": []}
+
+
+def get_llm_client(db=None):
+    """The configured model, or the deterministic stand-in when mocked.
+
+    Resolution order: active `llm_endpoint` row, then OLLAMA_URL/OLLAMA_MODEL.
+    """
     if settings.llm_mock_mode:
         return MockOllamaClient()
-    return OllamaClient()
+    config = resolve_config(db)
+    if config.provider == OLLAMA:
+        return OllamaClient(config)
+    return OpenAICompatibleClient(config)

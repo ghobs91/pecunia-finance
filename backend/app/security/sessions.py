@@ -74,3 +74,16 @@ def destroy_session(request: Request, db: DbSession) -> None:
 
 def new_csrf_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+def revoke_user_sessions(db: DbSession, user_id) -> int:
+    """Delete every session for a user. Returns the number revoked.
+
+    Used when a member is deactivated or removed so their existing cookie
+    cannot outlive their access.
+    """
+    from sqlalchemy import delete
+
+    result = db.execute(delete(Session).where(Session.user_id == user_id))
+    db.commit()
+    return int(result.rowcount or 0)

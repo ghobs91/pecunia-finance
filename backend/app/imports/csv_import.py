@@ -181,23 +181,63 @@ def _decode(content: bytes) -> str:
 
 
 def _parse_amount(value: str) -> Decimal | None:
-    v = value.strip().replace("$", "").replace(",", "")
-    if v in {"", "-", "--"}:
+    """Parse a money cell from any of the shapes banks actually export.
+
+    Handles sign-before-currency (PNC: "- $480"), no-decimals whole amounts,
+    thousands separators, parentheses negatives, unicode minus, trailing CR/DR,
+    and a trailing minus sign ("480.00-").
+    """
+    v = (value or "").strip()
+    if not v:
         return None
-    # Handle parentheses notation: (123.45) = -123.45
-    negative = v.startswith("(") and v.endswith(")")
-    v = v.strip("()")
+    v = (
+        v.replace("\u2212", "-")
+        .replace("\u00a0", " ")
+        .replace("\u2007", " ")
+        .replace("$", "")
+        .replace(",", "")
+        .replace(" ", "")
+        .strip()
+    )
+    if v in {"", "-", "--", "+", "."}:
+        return None
+
+    negative = False
+    # Parentheses notation: (123.45) = -123.45
+    if v.startswith("(") and v.endswith(")"):
+        negative = True
+        v = v[1:-1].strip()
+    # Bank suffixes: 45.00 DR is an outflow, 45.00 CR an inflow.
+    upper = v.upper()
+    if upper.endswith("DR"):
+        negative = True
+        v = v[:-2].strip()
+    elif upper.endswith("CR"):
+        v = v[:-2].strip()
+    # Trailing minus: 480.00-
+    if v.endswith("-"):
+        negative = True
+        v = v[:-1].strip()
+    if v in {"", "-"}:
+        return None
     try:
         d = Decimal(v)
     except Exception:
         return None
-    return -d if negative else d
+    return -abs(d) if negative else d
 
 
 def _parse_date(value: str, fmt: str | None) -> date | None:
-    v = value.strip()
+    v = value.strip().strip("'\"")
     if not v:
         return None
+    # Some exports append a time ("01/15/2026 00:00:00", ISO with a T).
+    for separator in ("T", " "):
+        if separator in v:
+            head = v.split(separator, 1)[0].strip()
+            if head:
+                v = head
+            break
     if fmt:
         try:
             return datetime.strptime(v, fmt).date()
@@ -304,7 +344,7 @@ def preview_rows(
     db,
 ) -> dict:
     """Parse preview rows with validation + duplicate flags."""
-    from app.services.imports import find_existing_transaction  # deferred import
+    from app.services.imports import find_duplicate  # deferred import
 
     parsed: list[dict] = []
     duplicate_count = 0
@@ -332,7 +372,7 @@ def preview_rows(
         status = "new"
         matched = None
         if account_id:
-            matched = find_existing_transaction(
+            matched = find_duplicate(
                 db, household_id, account_id, txn, dedupe_hash=dedupe_hash
             )
             if matched:
@@ -350,10 +390,27 @@ def preview_rows(
             "matched_transaction_id": str(matched.id) if matched else None,
             "raw": row,
         })
-    return {
+    result = {
         "rows": parsed,
         "duplicate_count": duplicate_count,
         "error_count": error_count,
         "new_count": len(parsed) - duplicate_count - error_count,
         "total_rows": len(rows),
     }
+    if error_count:
+        # The preview table shows per-row reasons, but a systematic parse
+        # failure (a new bank dialect) must also be visible in the server log.
+        reasons: dict[str, int] = {}
+        for row in parsed:
+            message = row.get("error")
+            if message:
+                reason = message.split(":", 1)[-1].strip()
+                reasons[reason] = reasons.get(reason, 0) + 1
+        log.warning(
+            "import_preview_errors",
+            error_count=error_count,
+            total_rows=len(rows),
+            reasons=reasons,
+            headers=headers[:12],
+        )
+    return result

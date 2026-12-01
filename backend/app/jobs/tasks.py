@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -36,6 +36,8 @@ def refresh_recurring_rules_job() -> None:
 
 
 def refresh_rules_for_household(db: Session, household_id) -> None:
+    from app.services.recurring import next_expected_date
+
     rules = db.scalars(
         select(RecurringTransactionRule).where(
             RecurringTransactionRule.household_id == household_id,
@@ -56,27 +58,9 @@ def refresh_rules_for_household(db: Session, household_id) -> None:
         )
         if latest:
             rule.last_matched_date = latest.posted_date
-            rule.next_expected_date = _next_expected(latest.posted_date, rule.frequency, rule.day_of_month)
-
-
-def _next_expected(last: date, frequency: str, day_of_month: int | None) -> date | None:
-    from dateutil.relativedelta import relativedelta
-
-    if frequency == "weekly":
-        return last + relativedelta(weeks=1)
-    if frequency == "biweekly":
-        return last + relativedelta(weeks=2)
-    if frequency == "monthly":
-        nxt = last + relativedelta(months=1)
-        if day_of_month:
-            import calendar
-            nxt = nxt.replace(day=min(day_of_month, calendar.monthrange(nxt.year, nxt.month)[1]))
-        return nxt
-    if frequency == "quarterly":
-        return last + relativedelta(months=3)
-    if frequency == "annually":
-        return last + relativedelta(years=1)
-    return None
+            rule.next_expected_date = next_expected_date(
+                latest.posted_date, rule.frequency, rule.day_of_month
+            )
 
 
 def data_freshness_check_job() -> None:
@@ -98,6 +82,57 @@ def data_freshness_check_job() -> None:
         db.close()
 
 
+def daily_balance_snapshot_job() -> None:
+    """Nightly: record today's balance for every active account.
+
+    Without this, net-worth history only moved when a connector synced or
+    someone posted a snapshot by hand.
+    """
+    from app.services.snapshots import snapshot_today
+
+    db: Session = SessionLocal()
+    try:
+        summary = snapshot_today(db)
+        log.info("snapshot_job_complete", **summary)
+    except Exception:
+        db.rollback()
+        log.exception("snapshot_job_failed")
+    finally:
+        db.close()
+
+
+def daily_alerts_job() -> None:
+    """Morning: compute the alert digest for every household and log it.
+
+    Delivery is intentionally local — Pecunia has no outbound mail; the job exists so the
+    digest is materialised and visible in the logs every day, and the same rows feed the
+    "Needs attention" card in the app.
+    """
+    from app.analytics.alerts import generate_alerts
+    from app.models.entities import Household
+
+    db: Session = SessionLocal()
+    try:
+        households = db.scalars(select(Household)).all()
+        for household in households:
+            try:
+                metrics = generate_alerts(db, household.id)["metrics"]
+                log.info(
+                    "alert_digest",
+                    household=str(household.id),
+                    total=metrics["total"],
+                    high=metrics["counts"]["high"],
+                    medium=metrics["counts"]["medium"],
+                    low=metrics["counts"]["low"],
+                    top=[a["title"] for a in metrics["alerts"][:3]],
+                )
+            except Exception:
+                db.rollback()
+                log.exception("alert_digest_failed", household=str(household.id))
+    finally:
+        db.close()
+
+
 def sync_connectors_job() -> None:
     """Hourly: sync every institution that has a registered connector.
 
@@ -112,7 +147,12 @@ def sync_connectors_job() -> None:
 
     db: Session = SessionLocal()
     try:
-        institutions = db.scalars(select(Institution).where(Institution.is_active.is_(True))).all()
+        institutions = db.scalars(
+            select(Institution).where(
+                Institution.is_active.is_(True),
+                Institution.parent_institution_id.is_(None),
+            )
+        ).all()
         for inst in institutions:
             if get_provider(inst.connector_type) is None:
                 continue
@@ -138,5 +178,52 @@ def sync_connectors_job() -> None:
                     connector=inst.connector_type,
                     error=str(exc),
                 )
+    finally:
+        db.close()
+
+
+def recognize_transactions_job() -> None:
+    """Daily: re-run income and transfer recognition across every household.
+
+    The import path recognises each batch, but rows imported before a rule
+    existed, or whose counter-leg arrived later, need a periodic sweep. The
+    sweep is the same code as the import path, so it cannot disagree with it.
+    """
+    from app.services.recognition import recognize_household
+
+    db: Session = SessionLocal()
+    try:
+        households = db.scalars(select(Household)).all()
+        for hh in households:
+            try:
+                summary = recognize_household(db, household_id=hh.id)
+                log.info("recognition_job", household=str(hh.id), **summary)
+                db.commit()
+            except Exception:
+                db.rollback()
+                log.exception("recognition_failed", household=str(hh.id))
+    finally:
+        db.close()
+
+
+def refresh_property_values_job() -> None:
+    """Daily: re-price every property for households with usable Bridge credentials.
+
+    Households without a Server Token are skipped silently; a per-household
+    failure is logged and does not stop the others.
+    """
+    from app.services.properties import refresh_household_properties
+
+    db: Session = SessionLocal()
+    try:
+        households = db.scalars(select(Household)).all()
+        for hh in households:
+            try:
+                result = refresh_household_properties(db, hh.id)
+                if result.get("refreshed") or result.get("failed"):
+                    log.info("property_refresh", household=str(hh.id), **result)
+            except Exception:
+                db.rollback()
+                log.exception("property_refresh_failed", household=str(hh.id))
     finally:
         db.close()

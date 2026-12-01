@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.analytics.assets import PropertyValueIndex, STALE_VALUATION_DAYS
 from app.analytics.base import (
     AnalyticResult,
     account_dict,
@@ -55,6 +56,41 @@ def calculate_net_worth(db: Session, household_id, *, as_of_date: date | None = 
             "historical accuracy before the first snapshot is not guaranteed."
         )
 
+    index = PropertyValueIndex.load(db, household_id)
+    positions = index.at(as_of, allow_current_balance=True)
+    property_value = positions["property_value"]
+    property_equity = positions["property_equity"]
+    if positions["property_count"] and positions["valued_property_count"] < positions["property_count"]:
+        caveats.append(
+            "Some properties have no market value yet and are excluded from net worth. "
+            "Configure Bridge in Settings → Property or enter a value manually."
+        )
+    unlinked = [
+        position
+        for position in positions["positions"]
+        if position.market_value is not None and not position.mortgage_linked
+    ]
+    if unlinked:
+        names = ", ".join(position.name for position in unlinked)
+        caveats.append(
+            f"No mortgage is linked for: {names}. Full market value is counted as an asset "
+            "while any related loan account still counts as a liability, which double-counts "
+            "the debt until the mortgage is linked."
+        )
+    stale = [
+        position
+        for position in positions["positions"]
+        if position.market_value is not None
+        and position.as_of is not None
+        and position.as_of < as_of - timedelta(days=STALE_VALUATION_DAYS)
+    ]
+    if stale:
+        names = ", ".join(position.name for position in stale)
+        caveats.append(f"Market values for {names} are older than {STALE_VALUATION_DAYS} days; refresh them.")
+
+    account_assets = sum(c["balance"] for c in covered if c["balance"] > 0)
+    account_liabilities = sum(c["balance"] for c in covered if c["balance"] < 0)
+
     return AnalyticResult(
         name="calculate_net_worth",
         inputs={"as_of_date": as_of.isoformat()},
@@ -62,18 +98,25 @@ def calculate_net_worth(db: Session, household_id, *, as_of_date: date | None = 
         included_accounts=covered,
         excluded_accounts=excluded,
         metrics={
-            "net_worth": money(total),
-            "assets": money(sum(c["balance"] for c in covered if c["balance"] > 0)),
-            "liabilities": money(sum(c["balance"] for c in covered if c["balance"] < 0)),
+            "net_worth": money(total + property_value),
+            "assets": money(account_assets + property_value),
+            "liabilities": money(account_liabilities),
             "account_count": len(covered),
             "unknown_balance_account_count": len(uncovered),
+            "property_value": property_value,
+            "property_equity": property_equity,
+            "mortgage_balance": positions["mortgage_balance"],
+            "property_count": positions["property_count"],
+            "valued_property_count": positions["valued_property_count"],
         },
         caveats=caveats,
         methodology=(
             "Net worth is the sum of the most recent balance snapshot on or before the "
-            "as-of date for each active, report-included account. Asset balances are "
-            "positive; liability balances (credit cards, loans, mortgages) are negative. "
-            "Accounts without any balance data are excluded and reported as caveats."
+            "as-of date for each active, report-included account, plus the market value of "
+            "each property. Asset balances are positive; liability balances (credit cards, "
+            "loans, mortgages) are negative. A linked mortgage is therefore subtracted from "
+            "the property's market value once, through the account balance. Accounts without "
+            "any balance data are excluded and reported as caveats."
         ),
     ).as_dict()
 
@@ -137,22 +180,38 @@ def calculate_net_worth_history(
     if not points or points[-1] < end_date:
         points.append(end_date)
 
+    index = PropertyValueIndex.load(db, household_id)
+
     series = []
     for p in points:
         total = 0.0
+        positive = negative = 0.0
         known = 0
         for a in included:
             entries = by_account.get(str(a.id), [])
             vals = [bal for d, bal in entries if d <= p]
             if vals:
                 total += vals[-1]
+                if vals[-1] > 0:
+                    positive += vals[-1]
+                else:
+                    negative += vals[-1]
                 known += 1
+        property_values = index.at(p, allow_current_balance=True)
         series.append(
             {
                 "date": p.isoformat(),
-                "net_worth": money(total),
+                "net_worth": money(total + property_values["property_value"]),
+                "assets": money(positive + property_values["property_value"]),
+                "liabilities": money(negative),
+                "total_assets": money(positive + property_values["property_equity"]),
+                "property_value": property_values["property_value"],
+                "property_equity": property_values["property_equity"],
+                "mortgage_balance": property_values["mortgage_balance"],
                 "covered_accounts": known,
                 "total_accounts": len(included),
+                "covered_properties": property_values["valued_property_count"],
+                "total_properties": property_values["property_count"],
                 "coverage_fraction": money(safe_div(known, len(included)), 4) if included else None,
             }
         )
@@ -162,10 +221,17 @@ def calculate_net_worth_history(
     if not full_coverage:
         caveats.append(
             "Historical net worth before the first balance snapshot of each account is "
-            "unknown; uncovered accounts are omitted from each point (no backfilling)."
+            "unknown; uncovered accounts are omitted from each point. Snapshots are only "
+            "recorded when a connector syncs, someone posts one, or the snapshot job and "
+            "backfill derive them from transactions."
         )
     if any(s["total_accounts"] == 0 for s in series):
         caveats.append("No report-included accounts were found; the series is empty.")
+    if any(s["total_properties"] and s["covered_properties"] < s["total_properties"] for s in series):
+        caveats.append(
+            "Properties without a market value dated on or before a point are omitted from "
+            "that point (their value is never backfilled)."
+        )
 
     return AnalyticResult(
         name="calculate_net_worth_history",
@@ -178,8 +244,12 @@ def calculate_net_worth_history(
         methodology=(
             "Each point uses the most recent balance snapshot on or before that date for "
             "every report-included account, summed with the signed convention (assets "
-            "positive, liabilities negative). No interpolation or backfilling is applied; "
-            "accounts without data at a point are excluded from that point and tracked in "
-            "coverage_fraction."
+            "positive, liabilities negative), plus the most recent property market value "
+            "dated on or before that point. total_assets is positive account balances plus "
+            "property equity (value minus linked mortgage); net_worth additionally subtracts "
+            "unlinked liabilities. Snapshots come from connector syncs, manual entries, or "
+            "the daily/backfill snapshot job; the series is never interpolated between "
+            "snapshots, and accounts without data at a point are excluded from that point "
+            "and tracked in coverage_fraction."
         ),
     ).as_dict()

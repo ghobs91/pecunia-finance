@@ -10,8 +10,15 @@ from app.config import settings
 from app.database import get_db
 from app.logging_conf import get_logger
 from app.models.entities import Household, User
-from app.schemas.auth import BootstrapStatus, LoginRequest, LoginResponse, RegisterRequest
+from app.schemas.auth import (
+    BootstrapStatus,
+    InviteResponse,
+    LoginRequest,
+    LoginResponse,
+    RegisterRequest,
+)
 from app.schemas.common import Message, UserOut
+from app.services.categories import ensure_default_categories
 from app.security.deps import get_current_user
 from app.security.passwords import hash_password, verify_password
 from app.security.rate_limit import login_rate_limiter
@@ -48,17 +55,30 @@ def bootstrap_status(db: Session = Depends(get_db)) -> BootstrapStatus:
     )
 
 
-@router.post("/register", response_model=LoginResponse, status_code=201)
+@router.post("/register", response_model=LoginResponse | InviteResponse, status_code=201)
 def register(
     payload: RegisterRequest,
     request: Request,
     response: Response,
     db: Session = Depends(get_db),
     current: User | None = Depends(_optional_user),
-) -> LoginResponse:
-    household_count = db.scalar(select(func.count()).select_from(Household)) or 0
+) -> LoginResponse | InviteResponse:
+    """Create a user.
 
-    if current is not None:
+    Two very different flows share this endpoint and they must not be conflated:
+
+    * **Anonymous** (no valid session): bootstrap the first household, or — when
+      open registration is enabled — create a brand new household. The caller is
+      authenticated as the new user.
+    * **Authenticated owner/member**: add a member to *their own* household. The
+      inviter's session is left untouched and no session is minted for the
+      invitee — otherwise the inviter's browser would silently become the
+      invitee's session.
+    """
+    household_count = db.scalar(select(func.count()).select_from(Household)) or 0
+    inviting = current is not None
+
+    if inviting:
         # Authenticated member/owner creating a household member.
         if current.role.value not in {"owner", "member"}:
             raise HTTPException(403, "Only owners and members can invite users")
@@ -71,6 +91,8 @@ def register(
         db.add(household)
         db.flush()
         household_id = household.id
+        # A household with no categories makes spending, imports and rules unusable.
+        ensure_default_categories(db, household.id)
         role = "owner"
     else:
         raise HTTPException(403, "Registration is closed; ask a household owner to invite you")
@@ -87,6 +109,10 @@ def register(
     )
     db.add(user)
     db.commit()
+
+    if inviting:
+        log.info("user_invited", user=str(user.id), role=role, by=str(current.id))
+        return InviteResponse(user=UserOut.model_validate(user))
 
     token = create_session(db, user)
     csrf = new_csrf_token()

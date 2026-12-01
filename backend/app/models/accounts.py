@@ -41,6 +41,12 @@ class Institution(Base):
     connector_type: Mapped[str] = mapped_column(String(40), default="csv", nullable=False)
     # Encrypted JSON blob for connector credentials/tokens (Fernet). Empty when unused.
     connector_config_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # A multi-institution connector (SimpleFIN) stores its credentials on one
+    # connection institution. The banks it reports are separate institutions
+    # that point back here; only the parent is synced and holds credentials.
+    parent_institution_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("institution.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

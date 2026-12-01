@@ -26,6 +26,17 @@ class LoginResponse(BaseModel):
     detail: str = "logged in"
 
 
+class InviteResponse(BaseModel):
+    """Returned when an authenticated owner/member invites another user.
+
+    Deliberately carries no session token: the inviter's session must not be
+    replaced by the invitee's.
+    """
+
+    user: UserOut
+    detail: str = "member created"
+
+
 class BootstrapStatus(BaseModel):
     has_household: bool
     allow_open_registration: bool

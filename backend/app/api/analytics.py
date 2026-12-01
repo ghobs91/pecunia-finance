@@ -51,6 +51,18 @@ def cash_flow(
     return analytics.calculate_cash_flow(db, user.household_id, start_date=start, end_date=end)
 
 
+@router.get("/income-allocation")
+def income_allocation(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    start: date = Query(...),
+    end: date = Query(...),
+) -> dict:
+    return analytics.calculate_income_allocation(
+        db, user.household_id, start_date=start, end_date=end
+    )
+
+
 @router.get("/savings-rate")
 def savings_rate(
     db: Session = Depends(get_db),
@@ -205,6 +217,18 @@ def allocation_drift(
     as_of: date | None = None,
 ) -> dict:
     return analytics.calculate_allocation_drift(db, user.household_id, as_of_date=as_of)
+
+
+@router.get("/investment-performance")
+def investment_performance(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    start: date | None = None,
+    end: date | None = None,
+) -> dict:
+    return analytics.calculate_investment_performance(
+        db, user.household_id, start=start, end=end
+    )
 
 
 @router.get("/cash-allocation")

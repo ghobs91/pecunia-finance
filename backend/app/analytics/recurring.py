@@ -5,6 +5,8 @@ rule is a separate, user-confirmed service action.
 """
 
 
+import uuid
+
 from dateutil.relativedelta import relativedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,6 +21,7 @@ from app.analytics.base import (
     today_utc,
 )
 from app.models.transactions import Merchant, RecurringTransactionRule, Transaction
+from app.services.recurring import SOURCE_DISMISSED, infer_frequency, rule_matches_candidate
 
 
 def detect_recurring_expenses(db: Session, household_id, *, lookback_months: int = 12) -> dict:
@@ -49,15 +52,19 @@ def detect_recurring_expenses(db: Session, household_id, *, lookback_months: int
         select(Merchant).where(Merchant.household_id == household_id)
     ).all()}
 
-    # Existing confirmed rules (for overlap reporting).
-    existing_rules = db.scalars(
+    # Every decision the household has already made about a grouping. A rule
+    # answers the candidate in all three states: active (tracked), paused, or
+    # dismissed ("not recurring"). Only undecided groupings are offered again.
+    all_rules = db.scalars(
         select(RecurringTransactionRule).where(
             RecurringTransactionRule.household_id == household_id,
-            RecurringTransactionRule.is_active.is_(True),
         )
     ).all()
 
     candidates = []
+    tracked_count = 0
+    dismissed_count = 0
+    paused_count = 0
     for (account_id, key), group in groups.items():
         months = {month_key(t.posted_date) for t in group}
         amounts = [float(t.amount) for t in group]
@@ -69,10 +76,29 @@ def detect_recurring_expenses(db: Session, household_id, *, lookback_months: int
             name = merchants.get(key.removeprefix("payee:"), None) or (
                 key.split(":", 1)[1] if key.startswith("payee:") else "unknown"
             )
+            merchant_id = (
+                uuid.UUID(key) if not key.startswith("payee:") else None
+            )
+            matched = [
+                r
+                for r in all_rules
+                if rule_matches_candidate(
+                    r, account_id=uuid.UUID(account_id), merchant_id=merchant_id, name=name
+                )
+            ]
+            if any(r.is_active for r in matched):
+                tracked_count += 1
+                continue
+            if any(r.source == SOURCE_DISMISSED for r in matched):
+                dismissed_count += 1
+                continue
+            if matched:
+                paused_count += 1
+                continue
             candidates.append(
                 {
                     "account_id": account_id,
-                    "merchant_id": key.removeprefix("payee:") if not key.startswith("payee:") else None,
+                    "merchant_id": str(merchant_id) if merchant_id else None,
                     "name": name,
                     "distinct_months": len(months),
                     "transaction_count": len(group),
@@ -80,6 +106,7 @@ def detect_recurring_expenses(db: Session, household_id, *, lookback_months: int
                     "std_dev": money(std),
                     "coefficient_of_variation": money(cv, 4),
                     "last_date": max(t.posted_date for t in group).isoformat(),
+                    "suggested_frequency": infer_frequency([t.posted_date for t in group]),
                     "latest_transactions": [
                         {"id": str(t.id), "date": t.posted_date.isoformat(), "amount": money(t.amount)}
                         for t in sorted(group, key=lambda x: x.posted_date, reverse=True)[:3]
@@ -97,12 +124,16 @@ def detect_recurring_expenses(db: Session, household_id, *, lookback_months: int
         excluded_accounts=excluded,
         metrics={
             "candidate_count": len(candidates),
+            "tracked_count": tracked_count,
+            "paused_count": paused_count,
+            "dismissed_count": dismissed_count,
             "candidates": candidates,
-            "confirmed_rule_count": len(existing_rules),
+            "confirmed_rule_count": len([r for r in all_rules if r.is_active]),
             "confirmed_rules": [
                 {"id": str(r.id), "name": r.description_pattern, "frequency": r.frequency,
                  "expected_amount": money(float(r.expected_amount)) if r.expected_amount else None}
-                for r in existing_rules
+                for r in all_rules
+                if r.is_active
             ],
         },
         caveats=[

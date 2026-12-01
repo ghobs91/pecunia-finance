@@ -9,7 +9,7 @@ one place.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from app.imports.csv_import import (
@@ -20,9 +20,12 @@ from app.imports.csv_import import (
     parse_row_to_raw,
 )
 from app.logging_conf import get_logger
+from app.models.accounts import FinancialAccount
 from app.models.entities import User
 from app.models.imports import ImportBatch, ImportMapping, ImportRecord
-from app.models.transactions import CategorizationRule, Category, Merchant, Transaction
+from app.models.transactions import Category, Merchant, Transaction
+from app.services.category_hints import hinted_category
+from app.services.recognition import is_hinted_transfer, recognize_for_import
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -59,6 +62,83 @@ def find_existing_transaction(
     return None
 
 
+# Overlapping sources (a bank CSV imported after a connector sync, or vice
+# versa) describe the same transaction differently: "OSV PAYROLL ACH CREDIT"
+# from the bridge vs "MASTERCARD I-OSV PAYROLL082 ACH CREDIT" from the CSV.
+# The description hash cannot see that, so a second pass matches on account +
+# signed amount + posting date and refuses to create a twin.
+DEDUPE_DATE_SLACK_DAYS = 1
+_TOKEN_MIN_LENGTH = 3
+
+
+def _description_tokens(*texts: str | None) -> set[str]:
+    tokens: set[str] = set()
+    for text in texts:
+        tokens.update(
+            word for word in normalize_text(text).split() if len(word) >= _TOKEN_MIN_LENGTH
+        )
+    return tokens
+
+
+def find_overlapping_source_duplicate(
+    db: Session,
+    household_id,
+    account_id,
+    raw: RawTransaction,
+) -> Transaction | None:
+    """Match a row against the same account's stored rows by amount + date.
+
+    Only used after the exact hash lookup failed. One unambiguous candidate wins
+    automatically; several candidates must share a description token, otherwise
+    two genuinely distinct same-day, same-amount charges would be swallowed.
+    """
+    if raw.posted_date is None or raw.amount is None:
+        return None
+    tolerance = timedelta(days=DEDUPE_DATE_SLACK_DAYS)
+    candidates = list(
+        db.scalars(
+            select(Transaction).where(
+                Transaction.household_id == household_id,
+                Transaction.account_id == account_id,
+                Transaction.posted_date >= raw.posted_date - tolerance,
+                Transaction.posted_date <= raw.posted_date + tolerance,
+                Transaction.amount == Decimal(str(raw.amount)).quantize(Decimal("0.01")),
+            )
+        )
+    )
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    incoming = _description_tokens(raw.payee, raw.description)
+    best: Transaction | None = None
+    best_score = 0
+    for candidate in candidates:
+        score = len(incoming & _description_tokens(candidate.payee, candidate.original_description))
+        if score > best_score:
+            best, best_score = candidate, score
+    return best
+
+
+def find_duplicate(
+    db: Session,
+    household_id,
+    account_id,
+    raw: RawTransaction,
+    *,
+    dedupe_hash: str | None = None,
+) -> Transaction | None:
+    """Duplicate lookup shared by the preview and the commit path."""
+    exact = find_existing_transaction(
+        db, household_id, account_id, raw, dedupe_hash=dedupe_hash
+    )
+    if exact is not None:
+        return exact
+    if not account_id:
+        return None
+    return find_overlapping_source_duplicate(db, household_id, account_id, raw)
+
+
 def get_or_create_merchant(db: Session, household_id, name: str) -> Merchant | None:
     """Resolve a payee to a merchant row, creating one if needed."""
     normalized = normalize_text(name)
@@ -82,31 +162,39 @@ def get_or_create_merchant(db: Session, household_id, name: str) -> Merchant | N
     return merchant
 
 
-def suggest_category(db: Session, household_id, merchant_id, payee: str | None, description: str | None) -> Category | None:
+def suggest_category(
+    db: Session, household_id, merchant_id, payee: str | None, description: str | None
+) -> Category | None:
     """Auto-categorization: merchant default first, then pattern rules by priority."""
-    if merchant_id:
-        merchant = db.get(Merchant, merchant_id)
-        if merchant and merchant.default_category_id:
-            cat = db.get(Category, merchant.default_category_id)
-            if cat:
-                return cat
-    haystack = normalize_text(f"{payee or ''} {description or ''}")
-    if haystack:
-        rules = db.scalars(
-            select(CategorizationRule)
-            .where(
-                CategorizationRule.household_id == household_id,
-                CategorizationRule.is_active.is_(True),
-            )
-            .order_by(CategorizationRule.priority, CategorizationRule.created_at)
-        ).all()
-        for rule in rules:
-            pattern = normalize_text(rule.description_pattern or "")
-            if pattern and pattern in haystack:
-                cat = db.get(Category, rule.category_id)
-                if cat:
-                    return cat
-    return None
+    category, _source = suggest_category_with_source(
+        db, household_id, merchant_id, payee, description
+    )
+    return category
+
+
+def suggest_category_with_source(
+    db: Session,
+    household_id,
+    merchant_id,
+    payee: str | None,
+    description: str | None,
+    category_hint: str | None = None,
+) -> tuple[Category | None, str]:
+    """Category plus how it was chosen ("merchant" / "rule" / "import" / "none").
+
+    The bank's own category is the last resort: a merchant default or a rule the
+    user wrote knows more than PNC's coarse label does.
+    """
+    from app.services.rules import resolve_category
+
+    category, source = resolve_category(
+        db, household_id, merchant_id=merchant_id, payee=payee, description=description
+    )
+    if category is None and category_hint:
+        hinted = hinted_category(db, household_id, category_hint)
+        if hinted is not None:
+            return hinted, "import"
+    return category, source
 
 
 def commit_raw_transactions(
@@ -145,6 +233,8 @@ def commit_raw_transactions(
     db.add(batch)
     db.flush()
 
+    oldest_posted: date | None = None
+    duplicates_categorised = 0
     for i, item in enumerate(items):
         raw, error = item[0], item[1]
         fallback_raw = item[2] if len(item) == 3 else None
@@ -176,20 +266,35 @@ def commit_raw_transactions(
         )
         record.dedupe_hash = dedupe_hash
 
-        existing = find_existing_transaction(
+        existing = find_duplicate(
             db, household_id, account_id, raw, dedupe_hash=dedupe_hash
         )
         if existing:
             record.status = "duplicate"
             record.matched_transaction_id = existing.id
             batch.rows_duplicate += 1
+            # A duplicate still carries the bank's own label, which is often
+            # better than nothing: the connector's wording never matched a
+            # merchant, so the row arrived uncategorised.
+            if existing.category_id is None:
+                hinted = hinted_category(db, household_id, raw.category_hint)
+                if hinted is not None:
+                    existing.category_id = hinted.id
+                    existing.category_source = "import"
+                    duplicates_categorised += 1
+                    db.flush()
             continue
 
-        merchant = (
-            get_or_create_merchant(db, household_id, raw.payee) if raw.payee else None
-        )
-        category = suggest_category(
-            db, household_id, merchant.id if merchant else None, raw.payee, raw.description
+        # Bank CSVs frequently carry only a description; without a payee there
+        # would be no merchant to manage, so fall back to the description text.
+        merchant = get_or_create_merchant(db, household_id, raw.payee or raw.description or "")
+        category, category_origin = suggest_category_with_source(
+            db,
+            household_id,
+            merchant.id if merchant else None,
+            raw.payee,
+            raw.description,
+            raw.category_hint,
         )
 
         txn = Transaction(
@@ -204,8 +309,10 @@ def commit_raw_transactions(
             original_description=raw.description,
             normalized_description=normalize_text(raw.description or raw.payee or "") or None,
             category_id=category.id if category else None,
-            category_source="system" if category else "none",
-            is_transfer=False,
+            category_source=("import" if category_origin == "import" else "system")
+            if category
+            else "none",
+            is_transfer=is_hinted_transfer(raw.category_hint),
             status="pending" if raw.is_pending else "posted",
             source_transaction_id=raw.external_id,
             import_batch_id=batch.id,
@@ -216,9 +323,38 @@ def commit_raw_transactions(
         record.status = "imported"
         record.matched_transaction_id = txn.id
         batch.rows_imported += 1
+        if raw.posted_date is not None and (
+            oldest_posted is None or raw.posted_date < oldest_posted
+        ):
+            oldest_posted = raw.posted_date
 
     batch.status = "completed"
     batch.completed_at = datetime.now(UTC)
+    if duplicates_categorised:
+        log.info(
+            "duplicate_rows_categorised",
+            count=duplicates_categorised,
+            account_id=account_id,
+            batch_id=str(batch.id),
+        )
+    if batch.rows_imported:
+        # Deposits and inter-account transfers need recognising as part of the
+        # import, otherwise direct-deposit income stays uncategorised and card
+        # payments look like income on the receiving account.
+        account = None
+        if account_id:
+            account = db.scalar(
+                select(FinancialAccount).where(
+                    FinancialAccount.id == uuid.UUID(account_id),
+                    FinancialAccount.household_id == household_id,
+                )
+            )
+        recognize_for_import(
+            db,
+            household_id=household_id,
+            account=account,
+            oldest_imported=oldest_posted,
+        )
     db.commit()
     log.info(
         "import_completed",

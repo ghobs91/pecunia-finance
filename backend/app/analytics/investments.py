@@ -45,6 +45,7 @@ def calculate_asset_allocation(db: Session, household_id, *, as_of_date: date | 
     by_asset_class: dict[str, float] = {}
     by_security: dict[str, dict] = {}
     by_account: dict[str, float] = {}
+    holdings_total: dict[str, float] = {}
     total = 0.0
     for (account_id, security_id), h in latest.items():
         value = float(h.market_value) if h.market_value is not None else (
@@ -63,16 +64,22 @@ def calculate_asset_allocation(db: Session, household_id, *, as_of_date: date | 
             "market_value": money(value),
         }
         by_account[account_id] = by_account.get(account_id, 0.0) + value
+        holdings_total[account_id] = holdings_total.get(account_id, 0.0) + value
         total += value
 
-    # Uninvested cash held directly in investment accounts.
+    # Cash inside investment accounts is the part of the account balance the
+    # holdings do not already explain; adding the whole balance would count the
+    # securities twice.
     account_balances = latest_snapshot_for_accounts(db, ids, as_of)
     uninvested = 0.0
     for a in included:
         bal = account_balances.get(str(a.id))
-        if bal is not None and bal > 0:
-            uninvested += bal
-            by_account[str(a.id)] = by_account.get(str(a.id), 0.0) + bal
+        if bal is None:
+            continue
+        cash = float(bal) - holdings_total.get(str(a.id), 0.0)
+        if cash > 0.005:
+            uninvested += cash
+            by_account[str(a.id)] = by_account.get(str(a.id), 0.0) + cash
     if uninvested > 0:
         by_asset_class["cash"] = by_asset_class.get("cash", 0.0) + uninvested
         total += uninvested
@@ -102,14 +109,16 @@ def calculate_asset_allocation(db: Session, household_id, *, as_of_date: date | 
         caveats=[
             "Holdings use the latest snapshot on or before the as-of date; stale "
             "snapshots understate current values.",
-            "Account-level cash is reported as uninvested cash; whether it is actually "
-            "swept into a money-market fund is not modeled.",
+            "Cash is the part of an investment account's balance not explained by its "
+            "holdings; whether it is actually swept into a money-market fund is not "
+            "modeled, and an account whose balance is below its holdings shows no cash.",
         ],
         methodology=(
             "For each account/security pair the latest holding snapshot ≤ as-of date "
             "contributes its market value (quantity × price, or stored market value), "
-            "grouped by the security's asset class. Positive account balances in "
-            "investment accounts are added as the 'cash' asset class."
+            "grouped by the security's asset class. Any account balance left over "
+            "after its holdings is added as the 'cash' asset class, so securities are "
+            "never counted twice."
         ),
     ).as_dict()
 

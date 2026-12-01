@@ -1,12 +1,15 @@
 """Planning configuration: goals, cash-reserve policy, allocation targets."""
 
 import uuid
+from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.analytics.goals import calculate_goal_progress
 from app.database import get_db
+from app.models.accounts import FinancialAccount
 from app.models.entities import User
 from app.models.planning import AssetAllocationTarget, CashReservePolicy, FinancialGoal
 from app.schemas.common import Message
@@ -26,12 +29,38 @@ router = APIRouter(tags=["planning"])
 
 # ---- Goals ---------------------------------------------------------------------
 
+def _goal_out(db: Session, goal: FinancialGoal) -> GoalOut:
+    account_name = None
+    if goal.account_id is not None:
+        account = db.get(FinancialAccount, goal.account_id)
+        account_name = account.name if account is not None else None
+    return GoalOut.model_validate(goal).model_copy(update={"account_name": account_name})
+
+
+def _check_account(db: Session, household_id, account_id) -> None:
+    if account_id is None:
+        return
+    account = db.get(FinancialAccount, account_id)
+    if account is None or account.household_id != household_id:
+        raise HTTPException(404, "Account not found")
+
+
 @router.get("/goals", response_model=list[GoalOut])
 def list_goals(db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> list[GoalOut]:
-    return list(db.scalars(
+    goals = db.scalars(
         select(FinancialGoal).where(FinancialGoal.household_id == user.household_id)
         .order_by(FinancialGoal.status, FinancialGoal.target_date)
-    ).all())
+    ).all()
+    return [_goal_out(db, goal) for goal in goals]
+
+
+@router.get("/goals/progress")
+def goal_progress(
+    as_of: date | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    return calculate_goal_progress(db, user.household_id, as_of=as_of)
 
 
 @router.post("/goals", response_model=GoalOut, status_code=201)
@@ -42,10 +71,12 @@ def create_goal(
     user: User = Depends(require_member),
 ) -> GoalOut:
     enforce_csrf(request)
-    goal = FinancialGoal(household_id=user.household_id, **payload.model_dump())
+    data = payload.model_dump()
+    _check_account(db, user.household_id, data.get("account_id"))
+    goal = FinancialGoal(household_id=user.household_id, **data)
     db.add(goal)
     db.commit()
-    return GoalOut.model_validate(goal)
+    return _goal_out(db, goal)
 
 
 @router.patch("/goals/{goal_id}", response_model=GoalOut)
@@ -60,12 +91,14 @@ def update_goal(
     goal = db.get(FinancialGoal, goal_id)
     if goal is None or goal.household_id != user.household_id:
         raise HTTPException(404, "Goal not found")
-    allowed = {"name", "goal_type", "target_amount", "target_date", "notes", "status"}
+    allowed = {"name", "goal_type", "target_amount", "target_date", "notes", "status", "account_id"}
+    if "account_id" in payload:
+        _check_account(db, user.household_id, payload["account_id"])
     for key, value in payload.items():
         if key in allowed:
             setattr(goal, key, value)
     db.commit()
-    return GoalOut.model_validate(goal)
+    return _goal_out(db, goal)
 
 
 @router.delete("/goals/{goal_id}", response_model=Message)

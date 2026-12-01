@@ -22,6 +22,7 @@ class TransactionOut(ORMModel):
     category_id: UUID | None
     category_name: str | None = None
     category_source: str
+    split_count: int = 0
     is_transfer: bool
     status: str
     is_recurring: bool
@@ -35,6 +36,16 @@ class TransactionUpdate(BaseModel):
     is_transfer: bool | None = None
     notes: str | None = None
     merchant_id: UUID | None = None
+
+
+class BulkCategoryRequest(BaseModel):
+    transaction_ids: list[UUID] = Field(min_length=1, max_length=500)
+    category_id: UUID | None = None
+
+
+class BulkCategoryResponse(BaseModel):
+    updated: int
+    category_id: UUID | None = None
 
 
 class TransactionListParams(BaseModel):
@@ -105,6 +116,7 @@ class GoalCreate(BaseModel):
     goal_type: str = "custom"
     target_amount: float | None = None
     target_date: date | None = None
+    account_id: UUID | None = None
     notes: str | None = None
     status: str = "active"
 
@@ -115,6 +127,8 @@ class GoalOut(ORMModel):
     goal_type: str
     target_amount: float | None
     target_date: date | None
+    account_id: UUID | None = None
+    account_name: str | None = None
     notes: str | None
     status: str
 

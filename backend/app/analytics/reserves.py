@@ -200,9 +200,15 @@ def project_month_end_cash_balance(db: Session, household_id, *, as_of_date: dat
     ).as_dict()
 
 
-def calculate_cash_allocation_summary(db: Session, household_id) -> dict:
-    """Cash distribution across checking, savings, money market, CDs, and brokerage."""
-    today = today_utc()
+def calculate_cash_allocation_summary(
+    db: Session, household_id, *, as_of_date: date | None = None
+) -> dict:
+    """Cash distribution across checking, savings, money market, CDs, and brokerage.
+
+    `as_of_date` keeps the overview page honest when the selected range ends in
+    the past: the balances come from dated snapshots rather than from today.
+    """
+    today = as_of_date or today_utc()
     included, excluded = scope_accounts(
         db, household_id,
         account_types=["checking", "savings", "money_market", "certificate_of_deposit", "brokerage"],

@@ -14,6 +14,11 @@ from app.analytics.base import (
 from app.models.accounts import AccountBalanceSnapshot
 from app.models.imports import ImportBatch
 from app.models.transactions import Transaction
+from app.services.card_payments import (
+    card_coverage_note,
+    format_amount,
+    uncovered_card_payments,
+)
 
 
 def generate_data_quality_report(db: Session, household_id) -> dict:
@@ -115,6 +120,17 @@ def generate_data_quality_report(db: Session, household_id) -> dict:
             f"Spending data covers {months_with_data} of the last {months_total} months."
         )
 
+    # Card payments never count as spending, so a card whose purchases are not
+    # imported leaves spending smaller than it really was. That is only visible
+    # by comparing payments against card activity, so it belongs here.
+    uncovered = uncovered_card_payments(db, household_id=household_id, start=twelve_ago, end=today)
+    if uncovered["total"] > 0.005:
+        issues.append(
+            f"{format_amount(uncovered['total'])} of card payments has no purchases recorded: "
+            f"{card_coverage_note(uncovered)}. Spending excludes them, so import or link those "
+            "cards to see what was bought."
+        )
+
     return AnalyticResult(
         name="generate_data_quality_report",
         inputs={},
@@ -127,12 +143,15 @@ def generate_data_quality_report(db: Session, household_id) -> dict:
             "months_with_spending_data": months_with_data,
             "months_in_window": months_total,
             "latest_import_at": latest_batch.isoformat() if latest_batch else None,
+            "uncovered_card_payments": uncovered,
             "issues": issues,
         },
         caveats=[
             "Quality levels are heuristic thresholds (activity within ~2 weeks for "
             "transactional accounts, ~6 weeks for investment accounts).",
             "A 'partial' level means data exists but is older than the freshness window.",
+            "Card payments are excluded from spending; payments whose card has no imported "
+            "purchases are listed as uncovered, and that spending is not counted anywhere.",
         ],
         methodology=(
             "Per-account quality is derived from the age of the latest transaction and "

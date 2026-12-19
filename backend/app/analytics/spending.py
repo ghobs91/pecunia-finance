@@ -19,7 +19,13 @@ from app.analytics.base import (
     scope_accounts,
     today_utc,
 )
+from app.imports.csv_import import normalize_text
 from app.models.transactions import Category, Merchant, Transaction, TransactionSplit
+from app.services.card_payments import (
+    card_coverage_note,
+    format_amount,
+    uncovered_card_payments,
+)
 
 
 def _expense_query(
@@ -32,23 +38,27 @@ def _expense_query(
     exclude_category_ids: set | None = None,
     exclude_merchant_ids: set | None = None,
 ):
-    stmt = (
-        select(Transaction)
-        .where(
-            Transaction.household_id == household_id,
-            Transaction.posted_date >= start_date,
-            Transaction.posted_date <= end_date,
-            Transaction.amount < 0,
-            Transaction.is_transfer.is_(False),
-            Transaction.status == "posted",
-            Transaction.account_id.in_(included_ids),
-        )
+    # Transfer-kind categories are never expenses, even when the import did not
+    # flag the row `is_transfer` (a brokerage statement's ETF purchases, for
+    # example). Categorising a merchant as Investments must move its money out
+    # of the spending side everywhere this query is used.
+    transfer_category_ids = select(Category.id).where(Category.kind == "transfer")
+    stmt = select(Transaction).where(
+        Transaction.household_id == household_id,
+        Transaction.posted_date >= start_date,
+        Transaction.posted_date <= end_date,
+        Transaction.amount < 0,
+        Transaction.is_transfer.is_(False),
+        Transaction.status == "posted",
+        Transaction.account_id.in_(included_ids),
+        Transaction.category_id.is_(None) | Transaction.category_id.notin_(transfer_category_ids),
     )
     if exclude_category_ids:
         stmt = stmt.where(Transaction.category_id.notin_(exclude_category_ids))
     if exclude_merchant_ids:
         stmt = stmt.where(
-            (Transaction.merchant_id.is_(None)) | (Transaction.merchant_id.notin_(exclude_merchant_ids))
+            (Transaction.merchant_id.is_(None))
+            | (Transaction.merchant_id.notin_(exclude_merchant_ids))
         )
     return db.scalars(stmt).all()
 
@@ -61,7 +71,10 @@ def _effective_splits(db: Session, txn) -> list[tuple[str | None, float]]:
         select(TransactionSplit).where(TransactionSplit.transaction_id == txn.id)
     ).all()
     if splits:
-        return [(str(s.category_id) if s.category_id else "uncategorized", float(s.amount)) for s in splits]
+        return [
+            (str(s.category_id) if s.category_id else "uncategorized", float(s.amount))
+            for s in splits
+        ]
     return [(str(txn.category_id) if txn.category_id else "uncategorized", float(txn.amount))]
 
 
@@ -83,6 +96,40 @@ def _merchant_names(db: Session, household_id) -> dict[str, str]:
     return {str(m.id): m.name for m in rows}
 
 
+
+def _linked_refunds(db: Session, household_id, start_date: date, end_date: date, included_ids):
+    """Posted incoming transactions explicitly linked to an expense (refund_of_id)."""
+    rows = db.scalars(
+        select(Transaction).where(
+            Transaction.household_id == household_id,
+            Transaction.posted_date >= start_date,
+            Transaction.posted_date <= end_date,
+            Transaction.amount > 0,
+            Transaction.is_transfer.is_(False),
+            Transaction.status == "posted",
+            Transaction.refund_of_id.is_not(None),
+            Transaction.account_id.in_(included_ids),
+        )
+    ).all()
+    pairs = []
+    for refund in rows:
+        original = db.get(Transaction, refund.refund_of_id)
+        if original is not None and original.household_id == household_id:
+            pairs.append((refund, original))
+    return pairs
+
+
+def _refund_by_category(db: Session, refund, original, amount: float, totals: dict, essential_totals: dict, cats: dict):
+    alloc = _effective_splits(db, original)
+    weight = sum(abs(a) for _, a in alloc) or 1.0
+    for cat_id, signed in alloc:
+        share = abs(signed) / weight
+        reduction = amount * share
+        totals[cat_id] = totals.get(cat_id, 0.0) - reduction
+        if cat_id in cats and cats[cat_id]["is_essential"]:
+            essential_totals[cat_id] = essential_totals.get(cat_id, 0.0) - reduction
+
+
 def spending_by_category(db: Session, household_id, *, start_date: date, end_date: date) -> dict:
     if start_date > end_date:
         start_date, end_date = end_date, start_date
@@ -102,20 +149,47 @@ def spending_by_category(db: Session, household_id, *, start_date: date, end_dat
             if cat_id in cats and cats[cat_id]["is_essential"]:
                 essential_totals[key] = essential_totals.get(key, 0.0) - amt
 
+    # Linked refunds reduce the spending of the original expense's category.
+    for refund, original in _linked_refunds(
+        db, household_id, start_date, end_date, [a.id for a in included]
+    ):
+        _refund_by_category(
+            db, refund, original, float(refund.amount), totals, essential_totals, cats
+        )
+
     grand = sum(totals.values())
+    essential_total = sum(
+        total
+        for key, total in totals.items()
+        if cats.get(key, {}).get("is_essential", False)
+    )
+    non_essential_total = grand - essential_total
     rows = []
     for key, total in sorted(totals.items(), key=lambda kv: kv[1]):
         meta = cats.get(key, {"name": "Uncategorized", "kind": "expense", "is_essential": False})
+        is_essential = bool(meta.get("is_essential", False))
         rows.append(
             {
                 "category_id": key if key != "uncategorized" else None,
                 "category_name": meta["name"],
-                "is_essential": meta.get("is_essential", False),
+                "is_essential": is_essential,
+                "category_group": "essential" if is_essential else "non_essential",
                 "total": money(total),
                 "transaction_count": counts[key],
                 "share_of_spending": money(safe_div(total, grand), 4),
                 "essential_share": money(safe_div(essential_totals.get(key, 0.0), total), 4),
             }
+        )
+
+    caveats = list(_period_caveats(start_date, end_date, len(txns)))
+    has_essential_categories = any(
+        cats.get(key, {}).get("is_essential", False) for key in totals
+    )
+    if grand > 0.005 and not has_essential_categories:
+        caveats.append(
+            "No spending categories in this period are marked essential, so all spending "
+            "is shown as non-essential. Mark categories as essential in Settings → "
+            "Categories to split the report."
         )
 
     return AnalyticResult(
@@ -124,19 +198,36 @@ def spending_by_category(db: Session, household_id, *, start_date: date, end_dat
         date_range={"start": start_date.isoformat(), "end": end_date.isoformat()},
         included_accounts=[account_dict(a) for a in included],
         excluded_accounts=excluded,
-        metrics={"total_spending": money(grand), "categories": rows},
-        caveats=_period_caveats(start_date, end_date, len(txns)),
+        metrics={
+            "total_spending": money(grand),
+            "essential_spending": money(essential_total),
+            "non_essential_spending": money(non_essential_total),
+            "essential_share": money(safe_div(essential_total, grand), 4),
+            "non_essential_share": money(safe_div(non_essential_total, grand), 4),
+            "categories": rows,
+        },
+        caveats=caveats,
         methodology=(
             "Spending is the sum of negative posted, non-transfer transactions grouped by "
             "category. Split transactions are attributed per split; uncategorized "
             "transactions appear as 'Uncategorized'. Totals are unsigned (positive) even "
-            "though raw transaction amounts are negative."
+            "though raw transaction amounts are negative. Incoming transactions the "
+            "household linked to an earlier expense reduce that expense's category. "
+            "Spending is first split into essential and non-essential using each "
+            "category's essential flag; uncategorized spending is treated as "
+            "non-essential."
         ),
     ).as_dict()
 
 
 def spending_by_merchant(
-    db: Session, household_id, *, start_date: date, end_date: date, category_id=None, limit: int = 25
+    db: Session,
+    household_id,
+    *,
+    start_date: date,
+    end_date: date,
+    category_id=None,
+    limit: int = 25,
 ) -> dict:
     if start_date > end_date:
         start_date, end_date = end_date, start_date
@@ -158,6 +249,17 @@ def spending_by_merchant(
         # Raw amounts are negative; report unsigned spending.
         totals[key] = totals.get(key, 0.0) - float(txn.amount)
         counts[key] = counts.get(key, 0) + 1
+
+    # Linked refunds reduce the original merchant's spending.
+    for refund, original in _linked_refunds(
+        db, household_id, start_date, end_date, [a.id for a in included]
+    ):
+        if category_id:
+            orig_cats = {cid for cid, _ in _effective_splits(db, original)}
+            if str(category_id) not in orig_cats:
+                continue
+        key = str(original.merchant_id) if original.merchant_id else f"payee:{original.payee or 'unknown'}"
+        totals[key] = totals.get(key, 0.0) - float(refund.amount)
 
     grand = sum(totals.values())
     rows = []
@@ -193,7 +295,8 @@ def spending_by_merchant(
         caveats=_period_caveats(start_date, end_date, len(txns)),
         methodology=(
             "Spending grouped by merchant; transactions without a linked merchant are "
-            "grouped by their payee string and marked as uncategorized payees."
+            "grouped by their payee string and marked as uncategorized payees, net of "
+            "linked refunds against the original merchant."
         ),
     ).as_dict()
 
@@ -208,7 +311,15 @@ def category_trend(db: Session, household_id, *, category_id, months: int = 12) 
     monthly: dict[str, float] = {}
     for txn in txns:
         # Unsigned spending.
-        monthly[month_key(txn.posted_date)] = monthly.get(month_key(txn.posted_date), 0.0) - float(txn.amount)
+        monthly[month_key(txn.posted_date)] = monthly.get(month_key(txn.posted_date), 0.0) - float(
+            txn.amount
+        )
+    for refund, original in _linked_refunds(
+        db, household_id, start, today_utc(), [a.id for a in included]
+    ):
+        if str(category_id) in {cid for cid, _ in _effective_splits(db, original)}:
+            k = month_key(refund.posted_date)
+            monthly[k] = monthly.get(k, 0.0) - float(refund.amount)
 
     current_month = month_key(today_utc())
     series = []
@@ -287,7 +398,9 @@ def spending_category_merchant_flows(
 
     flows: dict[tuple[str | None, str], dict] = {}
     for txn in txns:
-        merchant_key = str(txn.merchant_id) if txn.merchant_id else f"payee:{txn.payee or 'unknown'}"
+        merchant_key = (
+            str(txn.merchant_id) if txn.merchant_id else f"payee:{txn.payee or 'unknown'}"
+        )
         merchant_label = (
             mnames.get(str(txn.merchant_id), "Unknown merchant")
             if txn.merchant_id
@@ -295,14 +408,17 @@ def spending_category_merchant_flows(
         )
         for cat_id, amt in _effective_splits(db, txn):
             key = (cat_id, merchant_key)
-            entry = flows.setdefault(key, {
-                "category_id": cat_id if cat_id != "uncategorized" else None,
-                "category_name": cats.get(cat_id, {}).get("name", "Uncategorized"),
-                "merchant_id": str(txn.merchant_id) if txn.merchant_id else None,
-                "merchant_name": merchant_label,
-                "total": 0.0,
-                "transaction_count": 0,
-            })
+            entry = flows.setdefault(
+                key,
+                {
+                    "category_id": cat_id if cat_id != "uncategorized" else None,
+                    "category_name": cats.get(cat_id, {}).get("name", "Uncategorized"),
+                    "merchant_id": str(txn.merchant_id) if txn.merchant_id else None,
+                    "merchant_name": merchant_label,
+                    "total": 0.0,
+                    "transaction_count": 0,
+                },
+            )
             entry["total"] -= amt  # unsigned
             entry["transaction_count"] += 1
 
@@ -310,10 +426,17 @@ def spending_category_merchant_flows(
     for row in rows:
         row["total"] = money(row["total"])
     grand = sum(r["total"] for r in rows)
+    excluded = uncovered_card_payments(
+        db, household_id=household_id, start=start_date, end=end_date
+    )
 
     return AnalyticResult(
         name="spending_category_merchant_flows",
-        inputs={"start_date": start_date.isoformat(), "end_date": end_date.isoformat(), "limit": limit},
+        inputs={
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "limit": limit,
+        },
         date_range={"start": start_date.isoformat(), "end": end_date.isoformat()},
         included_accounts=[account_dict(a) for a in included],
         excluded_accounts=excluded,
@@ -324,18 +447,35 @@ def spending_category_merchant_flows(
         },
         caveats=[
             *_period_caveats(start_date, end_date, len(txns)),
+            *(
+                [
+                    f"{format_amount(excluded['total'])} of card payments is excluded from spending "
+                    f"with no "
+                    f"purchases to replace it: {card_coverage_note(excluded, limit=3)}. A payment to "
+                    "a card is a transfer, never spending; importing the card's own transactions is "
+                    "what counts."
+                ]
+                if excluded["total"] > 0.005
+                else []
+            ),
             "Only the top flows by total are returned; set a higher limit for the full set.",
         ],
         methodology=(
             "Expense transactions are grouped by (category, merchant). Split "
             "transactions attribute each split amount to the transaction's merchant. "
-            "Totals are unsigned; transfers are excluded."
+            "Totals are unsigned; transfers are excluded, so credit-card payments do "
+            "not appear here — their card charges do."
         ),
     ).as_dict()
 
 
 def identify_spending_growth(
-    db: Session, household_id, *, start_date: date, end_date: date, comparison_range: str = "previous_period"
+    db: Session,
+    household_id,
+    *,
+    start_date: date,
+    end_date: date,
+    comparison_range: str = "previous_period",
 ) -> dict:
     """Fastest-growing categories and merchants: current period vs comparison period."""
     if start_date > end_date:
@@ -348,8 +488,12 @@ def identify_spending_growth(
     included, excluded = scope_accounts(db, household_id)
     current = spending_by_category(db, household_id, start_date=start_date, end_date=end_date)
     prev = spending_by_category(db, household_id, start_date=c_start, end_date=c_end)
-    cur_cats = {r["category_id"]: r["total"] for r in current["metrics"]["categories"] if r["category_id"]}
-    prev_cats = {r["category_id"]: r["total"] for r in prev["metrics"]["categories"] if r["category_id"]}
+    cur_cats = {
+        r["category_id"]: r["total"] for r in current["metrics"]["categories"] if r["category_id"]
+    }
+    prev_cats = {
+        r["category_id"]: r["total"] for r in prev["metrics"]["categories"] if r["category_id"]
+    }
     cat_names = {r["category_id"]: r["category_name"] for r in current["metrics"]["categories"]}
 
     growth = []
@@ -396,7 +540,9 @@ def identify_spending_growth(
     ).as_dict()
 
 
-def identify_spending_concentration(db: Session, household_id, *, start_date: date, end_date: date) -> dict:
+def identify_spending_concentration(
+    db: Session, household_id, *, start_date: date, end_date: date
+) -> dict:
     result = spending_by_category(db, household_id, start_date=start_date, end_date=end_date)
     cats = sorted(result["metrics"]["categories"], key=lambda r: r["total"])
     total = result["metrics"]["total_spending"]
@@ -424,7 +570,9 @@ def identify_spending_concentration(db: Session, household_id, *, start_date: da
     ).as_dict()
 
 
-def detect_unusual_transactions(db: Session, household_id, *, account_id=None, start_date: date, end_date: date) -> dict:
+def detect_unusual_transactions(
+    db: Session, household_id, *, account_id=None, start_date: date, end_date: date
+) -> dict:
     """Flag expenses that are statistically unusual for their account/merchant.
 
     Uses mean + k*std of absolute expense amounts over the trailing 12 months.
@@ -482,10 +630,16 @@ def detect_unusual_transactions(db: Session, household_id, *, account_id=None, s
 
     return AnalyticResult(
         name="detect_unusual_transactions",
-        inputs={"account_id": str(account_id) if account_id else None,
-                "start_date": start_date.isoformat(), "end_date": end_date.isoformat()},
-        date_range={"start": start_date.isoformat(), "end": end_date.isoformat(),
-                    "baseline_start": trailing_start.isoformat()},
+        inputs={
+            "account_id": str(account_id) if account_id else None,
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+        },
+        date_range={
+            "start": start_date.isoformat(),
+            "end": end_date.isoformat(),
+            "baseline_start": trailing_start.isoformat(),
+        },
         included_accounts=[account_dict(a) for a in included if str(a.id) in [str(i) for i in ids]],
         excluded_accounts=excluded,
         metrics={"unusual_transactions": unusual, "sigma_multiple": k},
@@ -502,7 +656,9 @@ def detect_unusual_transactions(db: Session, household_id, *, account_id=None, s
     ).as_dict()
 
 
-def calculate_essential_monthly_spend(db: Session, household_id, *, lookback_months: int = 6) -> dict:
+def calculate_essential_monthly_spend(
+    db: Session, household_id, *, lookback_months: int = 6
+) -> dict:
     """Average monthly spend on essential categories over complete trailing months."""
     today = today_utc()
     current_start = today.replace(day=1)
@@ -526,8 +682,11 @@ def calculate_essential_monthly_spend(db: Session, household_id, *, lookback_mon
     n = len(monthly) or 1
     avg = sum(monthly.values()) / n
     by_category = [
-        {"category_id": cid, "category_name": cats.get(cid, {}).get("name", "?"),
-         "average_monthly": money(v / n)}
+        {
+            "category_id": cid,
+            "category_name": cats.get(cid, {}).get("name", "?"),
+            "average_monthly": money(v / n),
+        }
         for cid, v in sorted(essential_rows.items(), key=lambda kv: kv[1])
     ]
 
@@ -552,3 +711,162 @@ def calculate_essential_monthly_spend(db: Session, household_id, *, lookback_mon
             "calendar month, averaged over the trailing N complete months."
         ),
     ).as_dict()
+
+
+def categorizer_queue(
+    db: Session,
+    household_id,
+    *,
+    start_date: date,
+    end_date: date,
+    category_name: str | None = None,
+    limit: int = 200,
+) -> dict:
+    """Spending of one category (uncategorized by default) grouped by merchant.
+
+    Feeds the categorizer wizard: one row per merchant with its total, how many
+    transactions it covers, the date span, a few raw descriptions to recognise
+    it by, and the category the household's own rules already resolve. The
+    wizard needs to know what a merchant *is* before it can ask for a category,
+    which is why the descriptions travel with the totals.
+    """
+    if start_date > end_date:
+        start_date, end_date = end_date, start_date
+    included, excluded = scope_accounts(db, household_id)
+    txns = _expense_query(db, household_id, start_date, end_date, [a.id for a in included])
+    cats = _category_names(db, household_id)
+    mnames = _merchant_names(db, household_id)
+    bucket = (category_name or "Uncategorized").strip()
+    target_ids = {cat_id for cat_id, meta in cats.items() if meta["name"] == bucket}
+    if bucket != "Uncategorized" and not target_ids:
+        target_ids = {"__no_such_category__"}
+
+    splits: dict = {}
+    if txns:
+        split_rows = db.execute(
+            select(TransactionSplit.transaction_id, TransactionSplit.category_id, TransactionSplit.amount)
+            .where(TransactionSplit.transaction_id.in_([t.id for t in txns]))
+        ).all()
+        for txn_id, split_category, amount in split_rows:
+            splits.setdefault(txn_id, []).append((str(split_category) if split_category else "uncategorized", float(amount)))
+
+    groups: dict[str, dict] = {}
+    for txn in txns:
+        portions = splits.get(txn.id)
+        if portions is not None:
+            # A split transaction belongs here only through the slices that
+            # carry this category; the rest is already filed elsewhere.
+            in_bucket = [amt for cat_id, amt in portions if _in_bucket(cat_id, bucket, target_ids)]
+        else:
+            own = str(txn.category_id) if txn.category_id else "uncategorized"
+            in_bucket = [float(txn.amount)] if _in_bucket(own, bucket, target_ids) else []
+        amount = sum(in_bucket)
+        if amount >= 0:
+            continue
+        key = (
+            str(txn.merchant_id)
+            if txn.merchant_id
+            else f"payee:{normalize_text(txn.payee or txn.original_description or '')}"
+        )
+        name = (
+            mnames.get(str(txn.merchant_id), "Unknown merchant")
+            if txn.merchant_id
+            else (txn.payee or txn.original_description or "Unknown payee")
+        )
+        entry = groups.setdefault(
+            key,
+            {
+                "merchant_id": str(txn.merchant_id) if txn.merchant_id else None,
+                "name": name,
+                "total": 0.0,
+                "transaction_count": 0,
+                "first_date": txn.posted_date,
+                "last_date": txn.posted_date,
+                "samples": [],
+            },
+        )
+        entry["total"] -= amount  # unsigned
+        entry["transaction_count"] += 1
+        entry["first_date"] = min(entry["first_date"], txn.posted_date)
+        entry["last_date"] = max(entry["last_date"], txn.posted_date)
+        description = (txn.payee or txn.original_description or "").strip()
+        if description and description not in entry["samples"] and len(entry["samples"]) < 3:
+            entry["samples"].append(description[:80])
+
+    _suggest_categories(db, household_id, groups, cats)
+    rows = sorted(groups.values(), key=lambda r: r["total"], reverse=True)
+    grand_total = sum(row["total"] for row in rows)
+    grand_count = sum(row["transaction_count"] for row in rows)
+    for row in rows:
+        row["total"] = money(row["total"])
+
+    limited = rows[:limit]
+    return AnalyticResult(
+        name="categorizer_queue",
+        inputs={
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "category_name": bucket,
+            "limit": limit,
+        },
+        date_range={"start": start_date.isoformat(), "end": end_date.isoformat()},
+        included_accounts=[account_dict(a) for a in included],
+        excluded_accounts=excluded,
+        metrics={
+            "category_name": bucket,
+            "total": money(grand_total),
+            "transaction_count": grand_count,
+            "merchant_count": len(rows),
+            "groups": limited,
+            "truncated": len(rows) > limit,
+        },
+        caveats=[*_period_caveats(start_date, end_date, len(txns))],
+        methodology=(
+            "Expense transactions filed under one category (uncategorized by default) "
+            "are grouped by merchant. Split transactions contribute only their slices "
+            "in that category. Totals are unsigned and largest first; the suggested "
+            "category is what the household's existing merchant defaults and rules "
+            "already resolve, never a guess."
+        ),
+    ).as_dict()
+
+
+def _in_bucket(category_key: str, bucket: str, target_ids: set) -> bool:
+    """Does one slice of a transaction belong to the queue's category?"""
+    if bucket == "Uncategorized":
+        return category_key in ("uncategorized", "None")
+    return category_key in target_ids
+
+
+def _suggest_categories(
+    db: Session, household_id, groups: dict[str, dict], cats: dict[str, dict]
+) -> None:
+    """Attach what the household's own defaults and rules already resolve."""
+    from app.services.rules import active_rules, rule_matches
+
+    merchant_defaults = {
+        str(merchant_id): str(category_id)
+        for merchant_id, category_id in db.execute(
+            select(Merchant.id, Merchant.default_category_id).where(
+                Merchant.household_id == household_id,
+                Merchant.default_category_id.isnot(None),
+            )
+        ).all()
+    }
+    rules = active_rules(db, household_id)
+    for group in groups.values():
+        merchant_id = group["merchant_id"]
+        payee = group["name"]
+        description = group["samples"][0] if group["samples"] else None
+        category_id = merchant_defaults.get(merchant_id or "")
+        source = "merchant" if category_id else None
+        if category_id is None:
+            for rule in rules:
+                if rule_matches(rule, payee, description):
+                    category_id = str(rule.category_id)
+                    source = "rule"
+                    break
+        meta = cats.get(category_id or "", {})
+        group["suggested_category_id"] = category_id
+        group["suggested_category_name"] = meta.get("name")
+        group["suggested_source"] = source

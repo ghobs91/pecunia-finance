@@ -22,13 +22,12 @@ import time
 from dataclasses import dataclass
 
 import httpx
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-
 from app.config import settings
 from app.logging_conf import get_logger
 from app.models.llm import LlmEndpoint
 from app.security.encryption import decrypt_json, encrypt_json
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 log = get_logger("pecunia.llm.endpoints")
 
@@ -129,35 +128,100 @@ def list_models(
     if provider not in PROVIDERS:
         raise LlmConfigError(f"Unknown provider: {provider}")
     url = models_url(provider, base_url)
+    log.info("list_models_attempt", url=url, provider=provider)
     try:
         response = httpx.get(url, headers=_headers(api_key), timeout=timeout)
-    except httpx.HTTPError as exc:
+    except httpx.ConnectError as exc:
+        # Almost always a loopback-bound server or the wrong port: the lookup runs
+        # on the Pecunia host, so a browser on the LAN reaching the server proves
+        # nothing about this call.
+        log.warning("list_models_failed", url=url, error="connect")
         raise LlmConfigError(
-            f"Could not reach {url} ({exc.__class__.__name__}). "
-            "Is the model server running?"
+            f"Nothing accepted a connection at {url} ({_host(url)}), and the lookup is made "
+            "by the Pecunia server — not by your browser or phone. Check that the model "
+            "server is running, that the port is the one its own log line printed, and that "
+            "it listens on 0.0.0.0 rather than 127.0.0.1. From the Pecunia machine, run: "
+            f"curl {url}"
+        ) from exc
+    except httpx.TimeoutException as exc:
+        log.warning("list_models_failed", url=url, error="timeout")
+        raise LlmConfigError(
+            f"{url} did not answer within {timeout:.0f}s. The host is routable but silent: "
+            "usually a firewall, a VPN-only address, or the server still loading the model."
+        ) from exc
+    except httpx.HTTPError as exc:
+        log.warning("list_models_failed", url=url, error=exc.__class__.__name__)
+        raise LlmConfigError(
+            f"Could not reach {url} ({exc.__class__.__name__}). Is the model server running?"
         ) from exc
 
     if response.status_code == 401:
-        raise LlmConfigError("That server requires an API key (HTTP 401).")
+        detail = _error_detail(response)
+        log.warning("list_models_failed", url=url, error="401")
+        raise LlmConfigError(
+            f"{url} requires an API key (HTTP 401{': ' + detail if detail else ''}). "
+            "Create one in the model server's own settings (Unsloth Studio: Settings → "
+            "API keys), paste it into \"API key\" below, and try again."
+        )
     if response.status_code >= 400:
-        raise LlmConfigError(f"{url} answered HTTP {response.status_code}.")
+        log.warning("list_models_failed", url=url, error=response.status_code)
+        raise LlmConfigError(
+            f"{url} answered HTTP {response.status_code}. That port may be serving the web UI "
+            "instead of the OpenAI-compatible API, which usually lives at /v1 on another port."
+        )
 
     try:
         payload = response.json()
     except ValueError as exc:
+        log.warning("list_models_failed", url=url, error="not-json")
         raise LlmConfigError(f"{url} did not return JSON — is this the API port?") from exc
+
+    if isinstance(payload, list):
+        payload = {"data": payload}
+    if not isinstance(payload, dict):
+        raise LlmConfigError(f"{url} returned {type(payload).__name__}, not a model list.")
 
     names: list[str] = []
     for item in payload.get("data") or []:
-        if isinstance(item, dict) and item.get("id"):
+        if isinstance(item, str):
+            names.append(item)
+        elif isinstance(item, dict) and item.get("id"):
             names.append(str(item["id"]))
     for item in payload.get("models") or []:
-        if isinstance(item, dict):
+        if isinstance(item, str):
+            names.append(item)
+        elif isinstance(item, dict):
             name = item.get("name") or item.get("model") or item.get("id")
             if name:
                 names.append(str(name))
+    log.info("list_models_ok", url=url, models=len(names))
     # Keep order, drop duplicates (Ollama lists both `name` and `model`).
     return list(dict.fromkeys(names))
+
+
+def _error_detail(response: httpx.Response) -> str:
+    """The server's own words (``{"error": {"message": "Not authenticated"}}``)."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return ""
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict) and error.get("message"):
+            return str(error["message"])
+        if isinstance(error, str):
+            return error
+        for key in ("detail", "message"):
+            if payload.get(key):
+                return str(payload[key])
+    return ""
+
+
+def _host(url: str) -> str:
+    """`http://192.168.1.220:8889/v1/models` → `host 192.168.1.220:8889`."""
+    parsed = httpx.URL(url)
+    host = parsed.host or "?"
+    return f"host {host}:{parsed.port}" if parsed.port else f"host {host}"
 
 
 def probe(

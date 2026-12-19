@@ -5,7 +5,11 @@ from datetime import date, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.analytics.assets import PropertyValueIndex, STALE_VALUATION_DAYS
+from app.analytics.assets import (
+    STALE_VALUATION_DAYS,
+    PropertyValueIndex,
+    missing_property_caveat,
+)
 from app.analytics.base import (
     AnalyticResult,
     account_dict,
@@ -90,6 +94,10 @@ def calculate_net_worth(db: Session, household_id, *, as_of_date: date | None = 
 
     account_assets = sum(c["balance"] for c in covered if c["balance"] > 0)
     account_liabilities = sum(c["balance"] for c in covered if c["balance"] < 0)
+
+    missing_property = missing_property_caveat(covered, positions)
+    if missing_property:
+        caveats.append(missing_property)
 
     return AnalyticResult(
         name="calculate_net_worth",

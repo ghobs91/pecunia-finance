@@ -1,7 +1,5 @@
 """Model-server configuration: discovery, activation, and the analyst's client."""
 
-import json
-
 import httpx
 import pytest
 
@@ -12,6 +10,16 @@ from app.tests.helpers import csrf_headers, register_bootstrap
 
 OLLAMA_TAGS = {"models": [{"name": "qwen2.5:0.5b", "model": "qwen2.5:0.5b"}]}
 OPENAI_MODELS = {"object": "list", "data": [{"id": "qwen2.5-7b-instruct"}, {"id": "llama-3.2-3b"}]}
+# Verbatim ids from a real Unsloth Studio GET /v1/models (server on this machine).
+# Ids contain slashes and a colon, and unloaded models are listed too.
+UNSLOTH_MODELS = {
+    "object": "list",
+    "data": [
+        {"id": "unsloth/Qwen4-35B-A3B-MLX-4bit", "object": "model", "owned_by": "unsloth-studio", "status": {"value": "loaded"}},
+        {"id": "ollama/qwen2.5:3b", "object": "model", "owned_by": "unsloth-studio", "status": {"value": "unloaded"}},
+        {"id": "ollama/qwen2.5:0.5b", "object": "model", "owned_by": "unsloth-studio", "status": {"value": "unloaded"}},
+    ],
+}
 
 
 def _fake_get(payload, status=200):
@@ -90,11 +98,102 @@ def test_discover_models_explains_an_unreachable_server(client, monkeypatch):
     monkeypatch.setattr(service.httpx, "get", boom)
     resp = client.post(
         "/api/llm/discover-models",
-        json={"provider": "openai_compatible", "base_url": "http://localhost:1234"},
+        json={"provider": "openai_compatible", "base_url": "http://192.168.1.220:8889/v1"},
         headers=csrf_headers(client, owner),
     )
     assert resp.status_code == 400
-    assert "Is the model server running?" in resp.json()["detail"]
+    detail = resp.json()["detail"]
+    # The lookup runs on the server, so a browser reaching the server proves nothing.
+    assert "made by the Pecunia server" in detail
+    assert "0.0.0.0" in detail and "127.0.0.1" in detail
+    assert "curl http://192.168.1.220:8889/v1/models" in detail
+    assert "host 192.168.1.220:8889" in detail
+
+
+def test_discover_models_distinguishes_a_timeout(client, monkeypatch):
+    owner = register_bootstrap(client)
+
+    def slow(url, **kwargs):
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(service.httpx, "get", slow)
+    resp = client.post(
+        "/api/llm/discover-models",
+        json={"provider": "openai_compatible", "base_url": "http://10.0.0.5:1234"},
+        headers=csrf_headers(client, owner),
+    )
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert "did not answer within 10s" in detail
+    assert "firewall" in detail
+
+
+def test_discover_models_lists_unsloth_studio_ids(client, monkeypatch):
+    """Unsloth's real payload lists `unsloth/<repo>` and `ollama/<tag>` ids."""
+    owner = register_bootstrap(client)
+    monkeypatch.setattr(service.httpx, "get", _fake_get(UNSLOTH_MODELS))
+
+    resp = client.post(
+        "/api/llm/discover-models",
+        json={"provider": "openai_compatible", "base_url": "http://host.docker.internal:8889/v1"},
+        headers=csrf_headers(client, owner),
+    )
+    assert resp.status_code == 200
+    assert resp.json()["models"] == [
+        "unsloth/Qwen4-35B-A3B-MLX-4bit",
+        "ollama/qwen2.5:3b",
+        "ollama/qwen2.5:0.5b",
+    ]
+
+
+def test_discover_models_asks_for_a_key_and_quotes_the_server(client, monkeypatch):
+    owner = register_bootstrap(client)
+    monkeypatch.setattr(
+        service.httpx,
+        "get",
+        _fake_get(
+            {"error": {"message": "Not authenticated", "type": "authentication_error"}},
+            status=401,
+        ),
+    )
+
+    resp = client.post(
+        "/api/llm/discover-models",
+        json={"provider": "openai_compatible", "base_url": "http://host.docker.internal:8889/v1"},
+        headers=csrf_headers(client, owner),
+    )
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert "requires an API key" in detail
+    assert "Not authenticated" in detail
+    assert "API keys" in detail
+
+
+def test_discover_models_calls_out_a_web_ui_port(client, monkeypatch):
+    owner = register_bootstrap(client)
+    monkeypatch.setattr(service.httpx, "get", _fake_get({"error": "not found"}, status=404))
+
+    resp = client.post(
+        "/api/llm/discover-models",
+        json={"provider": "openai_compatible", "base_url": "http://localhost:8889"},
+        headers=csrf_headers(client, owner),
+    )
+    assert resp.status_code == 400
+    assert "HTTP 404" in resp.json()["detail"]
+    assert "web UI" in resp.json()["detail"]
+
+
+def test_discover_models_accepts_a_bare_list(client, monkeypatch):
+    owner = register_bootstrap(client)
+    monkeypatch.setattr(service.httpx, "get", _fake_get(["unsloth/Qwen3-35B-A3B-GGUF"]))
+
+    resp = client.post(
+        "/api/llm/discover-models",
+        json={"provider": "openai_compatible", "base_url": "http://localhost:8889/v1"},
+        headers=csrf_headers(client, owner),
+    )
+    assert resp.status_code == 200
+    assert resp.json()["models"] == ["unsloth/Qwen3-35B-A3B-GGUF"]
 
 
 # ---------------------------------------------------------------------------
@@ -380,8 +479,9 @@ def test_openai_client_sends_tool_choice_auto():
     )
     llm = OpenAICompatibleClient(config)
 
-    import app.llm.client as client_module
     import asyncio
+
+    import app.llm.client as client_module
 
     original = client_module.httpx.AsyncClient
     client_module.httpx.AsyncClient = FakeAsyncClient
@@ -393,3 +493,54 @@ def test_openai_client_sends_tool_choice_auto():
     assert captured["url"] == "http://localhost:1234/v1/chat/completions"
     assert captured["payload"]["tool_choice"] == "auto"
     assert captured["headers"]["Authorization"] == "Bearer k"
+
+
+def test_openai_client_disables_thinking_and_retries_an_empty_answer(monkeypatch):
+    """A thinking model that spends its whole budget on reasoning returns empty."""
+    import asyncio
+
+    import app.llm.client as client_module
+
+    payloads: list[dict] = []
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, **kwargs):
+            payloads.append(kwargs.get("json"))
+            if len(payloads) == 1:
+                body = {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]}
+            else:
+                body = {"choices": [{"message": {"content": "answer"}, "finish_reason": "stop"}]}
+            return httpx.Response(200, json=body, request=httpx.Request("POST", url))
+
+    config = service.EndpointConfig(
+        provider="openai_compatible", base_url="http://localhost:1234/v1", model="m"
+    )
+    llm = OpenAICompatibleClient(config)
+    monkeypatch.setattr(client_module.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(client_module.settings, "llm_enable_thinking", False)
+
+    result = asyncio.run(llm._chat_once([{"role": "user", "content": "hi"}], None))
+    assert result["choices"][0]["message"]["content"] == ""
+    assert payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
+
+    payloads.clear()
+    result = asyncio.run(
+        llm.chat_with_tools(
+            messages=[{"role": "user", "content": "hi"}],
+            household_id=None,
+            user_id=None,
+            db=None,
+        )
+    )
+    assert result["content"] == "answer"
+    assert len(payloads) == 2  # empty answer, then the no-reasoning retry
+    assert payloads[-1]["max_tokens"] > payloads[-2]["max_tokens"]

@@ -21,7 +21,7 @@ def _clean_name(value: str | None) -> str | None:
 class AccountCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     type: str = Field(
-        pattern="^(checking|savings|money_market|certificate_of_deposit|credit_card|brokerage|retirement|hsa|loan|mortgage|other_asset|other_liability)$"
+        pattern="^(checking|savings|money_market|certificate_of_deposit|credit_card|brokerage|retirement|hsa|education_savings|loan|mortgage|other_asset|other_liability)$"
     )
     subtype: str | None = Field(default=None, max_length=60)
     institution_id: UUID | None = None
@@ -35,7 +35,7 @@ class AccountUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=160)
     type: str | None = Field(
         default=None,
-        pattern="^(checking|savings|money_market|certificate_of_deposit|credit_card|brokerage|retirement|hsa|loan|mortgage|other_asset|other_liability)$",
+        pattern="^(checking|savings|money_market|certificate_of_deposit|credit_card|brokerage|retirement|hsa|education_savings|loan|mortgage|other_asset|other_liability)$",
     )
     subtype: str | None = None
     institution_id: UUID | None = None

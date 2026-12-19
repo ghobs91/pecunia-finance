@@ -57,6 +57,7 @@ async def chat_endpoint(
             user=user,
             message=payload.message,
             conversation_id=str(payload.conversation_id) if payload.conversation_id else None,
+            context=payload.context,
         )
     except ValueError as err:
         raise HTTPException(404, "Conversation not found") from err

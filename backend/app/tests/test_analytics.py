@@ -155,7 +155,14 @@ def test_spending_by_category_and_merchant(db):
     assert by_name["Groceries"]["total"] == 280.0
     assert by_name["Dining Out"]["total"] == 50.0
     assert cats["metrics"]["total_spending"] == 330.0
+    assert cats["metrics"]["essential_spending"] == 280.0
+    assert cats["metrics"]["non_essential_spending"] == 50.0
+    assert cats["metrics"]["essential_share"] == round(280 / 330, 4)
+    assert cats["metrics"]["non_essential_share"] == round(50 / 330, 4)
     assert by_name["Groceries"]["share_of_spending"] == round(280 / 330, 4)
+    assert by_name["Groceries"]["category_group"] == "essential"
+    assert by_name["Dining Out"]["category_group"] == "non_essential"
+
 
     merch = analytics.spending_by_merchant(db, hh.id, start_date=d, end_date=d)
     m_names = {r["merchant_name"]: r["total"] for r in merch["metrics"]["merchants"]}
@@ -425,6 +432,29 @@ def test_category_merchant_flows(db):
     assert result["methodology"] and result["date_range"]["start"] == d.isoformat()
 
 
+def test_category_merchant_flows_skip_transfer_kind_categories(db):
+    hh = _household(db)
+    acct = _account(db, hh, "Brokerage", "brokerage")
+    investments = Category(household_id=hh.id, name="Investments", kind="transfer")
+    groceries = Category(household_id=hh.id, name="Groceries")
+    db.add_all([investments, groceries])
+    db.flush()
+    vanguard = Merchant(household_id=hh.id, name="Vanguard", normalized_name="vanguard")
+    safeway = Merchant(household_id=hh.id, name="Safeway", normalized_name="safeway")
+    db.add_all([vanguard, safeway])
+    db.flush()
+
+    d = date(2026, 5, 4)
+    _txn(db, hh, acct, d, -1500, category=investments, merchant=vanguard)
+    _txn(db, hh, acct, d, -90, category=groceries, merchant=safeway)
+    db.commit()
+
+    result = analytics.spending_category_merchant_flows(db, hh.id, start_date=d, end_date=d)
+    flows = result["metrics"]["flows"]
+    assert result["metrics"]["total_spending"] == 90.0
+    assert [(f["category_name"], f["merchant_name"]) for f in flows] == [("Groceries", "Safeway")]
+
+
 def test_cash_allocation_summary(db):
     from app.analytics.base import today_utc
 
@@ -542,6 +572,7 @@ def test_allocation_counts_cash_side_brokerage_transfers_as_investments(db):
         db, household.id, start_date=date(2026, 3, 1), end_date=date(2026, 3, 31)
     )
     period = result["metrics"]["months"][0]
-    assert period["investments"] == 2500
+    assert period["investing_total"] == 2500
+    assert period["investment_contributions"] == 2500
     assert period["spending_total"] == 0
-    assert period["wealth_total"] == 2500
+    assert period["saving_total"] == 7500

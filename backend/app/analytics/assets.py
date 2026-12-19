@@ -194,6 +194,38 @@ def _account_buckets(
     return buckets, covered, uncovered, liabilities, balances
 
 
+def missing_property_caveat(
+    liabilities: list[dict], positions: dict, *, secured_loan_floor: float = 50_000.0
+) -> str | None:
+    """Say so when debt is recorded but the home backing it is not.
+
+    A wiped or never-entered property leaves the balance sheet half-recorded:
+    the mortgage is counted as a liability, the house contributes nothing, so
+    assets read low by the whole market value. The totals cannot fix that
+    themselves, so the caveat has to.
+    """
+    if positions.get("property_count"):
+        return None
+    secured = [
+        entry
+        for entry in liabilities
+        if entry.get("type") == "mortgage"
+        or (
+            entry.get("type") == "loan"
+            and float(entry.get("balance") or 0) <= -secured_loan_floor
+        )
+    ]
+    if not secured:
+        return None
+    owed = sum(abs(float(entry.get("balance") or 0)) for entry in secured)
+    names = ", ".join(str(entry.get("name")) for entry in secured)
+    return (
+        f"No property is recorded while {names} carries {money(owed):,.0f} of debt. "
+        "Assets and net worth understate the home by its market value until the "
+        "property is added in Settings → Property."
+    )
+
+
 def calculate_asset_summary(
     db: Session, household_id: uuid.UUID, *, as_of_date: date | None = None
 ) -> dict:
@@ -259,6 +291,9 @@ def calculate_asset_summary(
         for position in positions["positions"]
         if position.mortgage_linked and position.market_value is not None and position.mortgage_balance is None
     ]
+    missing_property = missing_property_caveat(liabilities, positions)
+    if missing_property:
+        caveats.append(missing_property)
     if unknown_balance:
         names = ", ".join(position.name for position in unknown_balance)
         caveats.append(

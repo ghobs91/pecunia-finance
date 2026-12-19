@@ -46,6 +46,10 @@ def calculate_asset_allocation(db: Session, household_id, *, as_of_date: date | 
     by_security: dict[str, dict] = {}
     by_account: dict[str, float] = {}
     holdings_total: dict[str, float] = {}
+    # An account counts as having holdings only when at least one holding has a
+    # usable value. A snapshot row with no value must not make the whole
+    # balance look like uninvested cash.
+    accounts_with_holdings: set[str] = set()
     total = 0.0
     for (account_id, security_id), h in latest.items():
         value = float(h.market_value) if h.market_value is not None else (
@@ -53,6 +57,7 @@ def calculate_asset_allocation(db: Session, household_id, *, as_of_date: date | 
         )
         if value is None:
             continue
+        accounts_with_holdings.add(account_id)
         sec = securities.get(security_id)
         asset_class = sec.asset_class if sec else "other"
         by_asset_class[asset_class] = by_asset_class.get(asset_class, 0.0) + value
@@ -72,17 +77,35 @@ def calculate_asset_allocation(db: Session, household_id, *, as_of_date: date | 
     # securities twice.
     account_balances = latest_snapshot_for_accounts(db, ids, as_of)
     uninvested = 0.0
+    unclassified = 0.0
+    unclassified_accounts: list[dict] = []
     for a in included:
         bal = account_balances.get(str(a.id))
         if bal is None:
             continue
-        cash = float(bal) - holdings_total.get(str(a.id), 0.0)
+        account_id = str(a.id)
+        if account_id not in accounts_with_holdings:
+            # No holdings were ever recorded for this account, so there is no
+            # evidence the balance is cash. Labeling it cash invents a 100%
+            # cash position and a large fake drift, so report the balance as
+            # unclassified and let the caller say the mix is unknown.
+            if float(bal) > 0.005:
+                unclassified += float(bal)
+                unclassified_accounts.append(
+                    {"account_id": account_id, "name": a.name, "market_value": money(float(bal))}
+                )
+                by_account[account_id] = by_account.get(account_id, 0.0) + float(bal)
+            continue
+        cash = float(bal) - holdings_total.get(account_id, 0.0)
         if cash > 0.005:
             uninvested += cash
-            by_account[str(a.id)] = by_account.get(str(a.id), 0.0) + cash
+            by_account[account_id] = by_account.get(account_id, 0.0) + cash
     if uninvested > 0:
         by_asset_class["cash"] = by_asset_class.get("cash", 0.0) + uninvested
         total += uninvested
+    if unclassified > 0:
+        by_asset_class["unclassified"] = by_asset_class.get("unclassified", 0.0) + unclassified
+        total += unclassified
 
     allocation = [
         {"asset_class": ac, "market_value": money(v),
@@ -105,6 +128,8 @@ def calculate_asset_allocation(db: Session, household_id, *, as_of_date: date | 
                     by_account.items(), key=lambda kv: kv[1], reverse=True)
             ],
             "uninvested_cash": money(uninvested),
+            "unclassified_value": money(unclassified),
+            "unclassified_accounts": unclassified_accounts,
         },
         caveats=[
             "Holdings use the latest snapshot on or before the as-of date; stale "
@@ -112,13 +137,24 @@ def calculate_asset_allocation(db: Session, household_id, *, as_of_date: date | 
             "Cash is the part of an investment account's balance not explained by its "
             "holdings; whether it is actually swept into a money-market fund is not "
             "modeled, and an account whose balance is below its holdings shows no cash.",
+            *(
+                [
+                    f"No holdings are recorded for {len(unclassified_accounts)} investment "
+                    f"account(s) holding ${unclassified:,.0f}. Their balances are reported as "
+                    "unclassified rather than cash because the asset mix is unknown; add "
+                    "holding snapshots to include them in allocation and drift."
+                ]
+                if unclassified > 0
+                else []
+            ),
         ],
         methodology=(
             "For each account/security pair the latest holding snapshot ≤ as-of date "
             "contributes its market value (quantity × price, or stored market value), "
             "grouped by the security's asset class. Any account balance left over "
             "after its holdings is added as the 'cash' asset class, so securities are "
-            "never counted twice."
+            "never counted twice. An account with no holdings at all is reported as "
+            "'unclassified' instead of cash: the balance is known but its asset mix is not."
         ),
     ).as_dict()
 

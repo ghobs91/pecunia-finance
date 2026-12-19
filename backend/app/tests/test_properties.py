@@ -172,6 +172,30 @@ def test_asset_summary_reports_unlinked_property_caveat(client, db):
     assert any("No mortgage is linked" in caveat for caveat in result["caveats"])
 
 
+def test_net_worth_flags_a_mortgage_with_no_property(client, db):
+    """A loan with no property is half a balance sheet: say assets are short."""
+    _setup(client)
+    _account(client, "Checking", "checking", 5000)
+    _account(client, "Loan# (3786)", "mortgage", 400000)
+    household = db.query(Household).one()
+    result = calculate_net_worth(db, household.id)
+    assert result["metrics"]["assets"] == 5000
+    caveat = " ".join(result["caveats"])
+    assert "No property is recorded" in caveat
+    assert "Loan# (3786)" in caveat
+    assert "400,000" in caveat
+    # The asset summary (Overview tiles) says the same thing.
+    summary = calculate_asset_summary(db, household.id)
+    assert summary["metrics"]["property_equity"] == 0
+    assert any("No property is recorded" in c for c in summary["caveats"])
+
+    # Adding the property clears it.
+    _property(client)
+    assert not any(
+        "No property is recorded" in c for c in calculate_net_worth(db, household.id)["caveats"]
+    )
+
+
 def test_property_without_value_contributes_zero(client, db):
     _setup(client)
     _property(client, market_value=None)

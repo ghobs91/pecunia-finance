@@ -200,15 +200,15 @@ def test_backfill_gives_csv_households_a_net_worth_history(db):
     backfill_daily_snapshots(db, hh.id, days=60)
 
     after = analytics.calculate_net_worth_history(
-        db, hh.id, start_date=TODAY - timedelta(days=60), end_date=TODAY, interval="monthly"
+        db, hh.id, start_date=TODAY - timedelta(days=59), end_date=TODAY, interval="daily"
     )
     assert all(p["coverage_fraction"] == 1 for p in after["metrics"]["series"])
-    series = after["metrics"]["series"]
-    assert series[-1]["net_worth"] == 1500.0
-    # Before the first deposit landed the balance was flat at zero...
-    assert series[0]["net_worth"] == 0.0
-    # ...and after the 2000 deposit but before the 500 outflow it was 2000.
-    assert series[1]["net_worth"] == 2000.0
+    series = {p["date"]: p["net_worth"] for p in after["metrics"]["series"]}
+    assert series[TODAY.isoformat()] == 1500.0
+    # Sampled by date, not by calendar bucket: before the deposit landed the
+    # balance was flat at zero, after it and before the outflow it was 2000.
+    assert series[(TODAY - timedelta(days=45)).isoformat()] == 0.0
+    assert series[(TODAY - timedelta(days=20)).isoformat()] == 2000.0
 
 
 # ---- API ----------------------------------------------------------------------

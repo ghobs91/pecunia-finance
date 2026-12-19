@@ -247,6 +247,36 @@ def _get_data_quality_status(db, household_id, _user_id, args) -> dict:
     return _compact(analytics.generate_data_quality_report(db, household_id))
 
 
+def _get_household_profile(db, household_id, _user_id, args) -> dict:
+    """The assumptions the allocation plan is built from."""
+    from app.services.household_profile import derived_profile
+
+    return _compact(derived_profile(db, household_id))
+
+
+def _get_savings_opportunities(db, household_id, _user_id, args) -> dict:
+    """Ledger-derived places where spending could be reduced."""
+    lookback = int(args.get("lookback_months") or 12)
+    return _compact(analytics.identify_savings_opportunities(db, household_id, lookback_months=lookback))
+
+
+def _get_allocation_plan(db, household_id, _user_id, args) -> dict:
+    """Cash buckets, monthly waterfall, and the historical-risk target mix."""
+    return _compact(analytics.build_allocation_plan(db, household_id))
+
+
+def _get_tax_break_opportunities(db, household_id, _user_id, args) -> dict:
+    """Federal tax breaks matched to the household's recorded facts."""
+    tax_year = args.get("tax_year")
+    return _compact(
+        analytics.identify_tax_break_opportunities(
+            db,
+            household_id,
+            tax_year=int(tax_year) if tax_year else None,
+        )
+    )
+
+
 TOOL_REGISTRY: dict[str, ToolFn] = {
     "get_household_overview": _get_household_overview,
     "get_cash_flow_summary": _get_cash_flow_summary,
@@ -264,6 +294,10 @@ TOOL_REGISTRY: dict[str, ToolFn] = {
     "get_budget_status": _get_budget_status,
     "get_financial_goals": _get_financial_goals,
     "get_data_quality_status": _get_data_quality_status,
+    "get_household_profile": _get_household_profile,
+    "get_savings_opportunities": _get_savings_opportunities,
+    "get_allocation_plan": _get_allocation_plan,
+    "get_tax_break_opportunities": _get_tax_break_opportunities,
 }
 
 # ---------------------------------------------------------------------------
@@ -310,6 +344,10 @@ TOOL_DEFINITIONS: list[dict] = [
     {"name": "get_investment_performance", "description": "Investment cost basis, unrealized and realized gains, contributions vs. market growth, and time- and money-weighted returns.", "parameters": _schema("Investment performance for a date range.", {"date_range": _DATE_RANGE_SCHEMA})},
     {"name": "get_financial_goals", "description": "Financial goals with measured progress: target, current balance of the linked account, remaining amount, required monthly saving, recent average saving and on-track/behind/reached state.", "parameters": _schema("Financial goal progress.", {})},
     {"name": "get_data_quality_status", "description": "Data freshness and coverage report.", "parameters": _schema("Data quality.", {})},
+    {"name": "get_household_profile", "description": "Advisor assumptions derived from the ledger: age, years to retirement, risk tolerance, monthly income, essential spending, monthly surplus, checking/savings/invested balances, and the source of each figure.", "parameters": _schema("Household profile used by the allocation plan.", {})},
+    {"name": "get_savings_opportunities", "description": "Ledger-derived savings opportunities: recurring discretionary charges, overlapping services, categories that grew year over year, fees, and high-frequency categories. Each row carries evidence, a scenario, and conservative vs full annual totals.", "parameters": _schema("Savings opportunities.", {"lookback_months": {"type": "integer", "description": "Months of history to analyse, default 12."}})},
+    {"name": "get_allocation_plan", "description": "Data-driven allocation plan: checking and emergency-fund dollar targets, a target allocation by account type (checking, high-yield savings, taxable S&P 500 index, retirement), cash surplus, the monthly funding waterfall, and a bootstrap projection in real dollars. The historical stock/bond mix behind the projection is not a recommendation.", "parameters": _schema("Allocation plan across cash and investment accounts.", {})},
+    {"name": "get_tax_break_opportunities", "description": "Federal tax breaks from the everytaxbreak.com 2026 catalog, matched to the household's profile, balances, properties, spending categories, and investment income. Each match returns a confidence tier (high/medium/review), the evidence that triggered it, its deadline, and its IRC section. Catalog 'up to' amounts are top-rate illustrations, not household savings.", "parameters": _schema("Tax breaks worth checking.", {"tax_year": {"type": "integer", "description": "Tax year, default the current year."}})},
 ]
 
 

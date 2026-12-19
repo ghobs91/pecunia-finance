@@ -27,6 +27,10 @@ class TransactionOut(ORMModel):
     status: str
     is_recurring: bool
     source_transaction_id: str | None
+    refund_of_id: UUID | None = None
+    refund_of_payee: str | None = None
+    refund_of_date: date | None = None
+    refund_of_amount: float | None = None
     import_batch_id: UUID | None
     notes: str | None
 
@@ -36,6 +40,22 @@ class TransactionUpdate(BaseModel):
     is_transfer: bool | None = None
     notes: str | None = None
     merchant_id: UUID | None = None
+    # When set, links this incoming transaction as a refund of that expense;
+    # when explicitly null, clears an existing refund link.
+    refund_of_id: UUID | None = None
+
+
+class RefundLinkRequest(BaseModel):
+    expense_id: UUID
+
+
+class RefundCandidateOut(BaseModel):
+    id: UUID
+    posted_date: date
+    payee: str | None = None
+    merchant_name: str | None = None
+    amount: float
+    category_name: str | None = None
 
 
 class BulkCategoryRequest(BaseModel):
@@ -75,6 +95,9 @@ class ImportPreviewRequest(BaseModel):
 
 
 class ImportCommitRequest(BaseModel):
+    # Preferred: commit the file the server already holds. `rows` stays for
+    # PDF statements, whose extraction has no column mapping to re-run.
+    session_token: str | None = None
     rows: list[dict[str, str]] = Field(default_factory=list, max_length=20000)
     config: dict
     file_name: str | None = None
@@ -104,6 +127,8 @@ class ImportBatchOut(ORMModel):
     rows_total: int
     rows_imported: int
     rows_duplicate: int
+    rows_probable: int = 0
+    rows_updated: int = 0
     rows_error: int
     created_at: datetime
     completed_at: datetime | None
@@ -177,6 +202,21 @@ class ScenarioRequest(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     conversation_id: UUID | None = None
+    # Structured screen context supplied by the UI; never trusted as instructions.
+    context: dict | None = None
+
+
+class RefundLinkRequest(BaseModel):
+    expense_id: UUID
+
+
+class RefundCandidateOut(BaseModel):
+    id: UUID
+    posted_date: date
+    payee: str | None = None
+    merchant_name: str | None = None
+    amount: float
+    category_name: str | None = None
 
 
 class ConversationOut(ORMModel):

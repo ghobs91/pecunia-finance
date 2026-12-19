@@ -22,7 +22,7 @@ log = get_logger("pecunia.categories")
 DEFAULT_CATEGORIES: tuple[tuple[str, str, bool, str | None], ...] = (
     ("Salary", "income", False, "#16a34a"),
     ("Interest & Dividends", "income", False, "#22c55e"),
-    ("Housing", "expense", True, "#2563eb"),
+    ("Mortgage", "transfer", False, "#0d9488"),
     ("Groceries", "expense", True, "#059669"),
     ("Utilities", "expense", True, "#d97706"),
     ("Internet & Phone", "expense", True, "#7c3aed"),
@@ -35,8 +35,16 @@ DEFAULT_CATEGORIES: tuple[tuple[str, str, bool, str | None], ...] = (
     ("Subscriptions", "expense", False, "#8b5cf6"),
     ("Travel", "expense", False, "#0ea5e9"),
     ("Fitness", "expense", False, "#10b981"),
+    # Haircuts, nails, spa, grooming: discretionary, and neither "Shopping" nor
+    # "Healthcare" describes it well enough to report on.
+    ("Personal Care", "expense", False, "#c026d3"),
     ("Pets", "expense", False, "#a855f7"),
-    ("Household", "expense", False, "#0f766e"),
+    ("Childcare", "expense", True, "#db2777"),
+    ("Taxes", "expense", True, "#b91c1c"),
+    ("Loan Payments", "expense", True, "#4b5563"),
+    ("Education", "expense", False, "#4f46e5"),
+    # Things bought *for* the home (furniture, tools, housewares).
+    ("Home Goods", "expense", False, "#0f766e"),
     ("Internal Transfer", "transfer", False, "#94a3b8"),
 )
 

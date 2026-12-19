@@ -348,6 +348,7 @@ def preview_rows(
 
     parsed: list[dict] = []
     duplicate_count = 0
+    probable_count = 0
     error_count = 0
     for i, row in enumerate(rows):
         txn, error = parse_row_to_raw(row, config, i + 1 + config.skip_rows)
@@ -372,12 +373,15 @@ def preview_rows(
         status = "new"
         matched = None
         if account_id:
-            matched = find_duplicate(
+            match = find_duplicate(
                 db, household_id, account_id, txn, dedupe_hash=dedupe_hash
             )
-            if matched:
-                status = "duplicate"
+            if match is not None:
+                matched = match.transaction
+                status = match.kind
                 duplicate_count += 1
+                if match.kind == "probable":
+                    probable_count += 1
         parsed.append({
             "row_number": i + 1,
             "status": status,
@@ -393,6 +397,7 @@ def preview_rows(
     result = {
         "rows": parsed,
         "duplicate_count": duplicate_count,
+        "probable_count": probable_count,
         "error_count": error_count,
         "new_count": len(parsed) - duplicate_count - error_count,
         "total_rows": len(rows),

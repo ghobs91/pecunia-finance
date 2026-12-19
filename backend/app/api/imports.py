@@ -1,4 +1,4 @@
-"""CSV import wizard endpoints + reusable mapping profiles + example CSV."""
+"""Transaction import endpoints + reusable mapping profiles + example CSV."""
 
 import io
 import uuid
@@ -15,6 +15,11 @@ from app.imports.csv_import import (
     parse_csv_bytes,
     preview_rows,
 )
+from app.imports.pdf_import import (
+    STATEMENT_HEADERS,
+    parse_statement_bytes,
+    statement_to_rows,
+)
 from app.logging_conf import get_logger
 from app.models.entities import User
 from app.models.imports import ImportBatch, ImportMapping
@@ -28,7 +33,20 @@ from app.schemas.transactions import (
 )
 from app.security.csrf import enforce_csrf
 from app.security.deps import get_current_user, require_member
-from app.services.imports import commit_csv_import, delete_import_batch, save_import_mapping
+from app.services.import_sessions import (
+    HARD_ROW_LIMIT,
+    ImportSessionError,
+    create_session,
+    discard_session,
+    load_session,
+    sweep_expired,
+)
+from app.services.imports import (
+    commit_csv_import,
+    commit_csv_session,
+    delete_import_batch,
+    save_import_mapping,
+)
 
 log = get_logger("pecunia.imports.api")
 router = APIRouter(prefix="/imports", tags=["imports"])
@@ -46,17 +64,74 @@ async def parse_upload(
     content = await file.read()
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, "File too large (max 25 MB)")
-    if not file.filename or not file.filename.lower().endswith((".csv", ".txt")):
-        raise HTTPException(400, "Only CSV files are supported")
+    name = (file.filename or "").lower()
+
+    if name.endswith(".pdf"):
+        # A statement PDF has no columns to map, so the parser hands back a
+        # three-column table plus what it could verify about the statement itself.
+        try:
+            statement = parse_statement_bytes(content)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        rows = statement_to_rows(statement)
+        if not rows:
+            raise HTTPException(
+                422,
+                "No transactions found in this statement. " + " ".join(statement.warnings),
+            )
+        return {
+            "file_name": file.filename,
+            "format": "statement",
+            "headers": STATEMENT_HEADERS,
+            "delimiter": "pdf",
+            "total_rows": len(rows),
+            "rows": rows,
+            "guessed_mapping": {
+                "date": "date",
+                "authorized_date": None,
+                "description": "description",
+                "payee": None,
+                "amount": "amount",
+                "debit": None,
+                "credit": None,
+                "category": None,
+                "external_id": None,
+                "currency": None,
+            },
+            "statement": statement.summary(),
+        }
+
+    if not name.endswith((".csv", ".txt")):
+        raise HTTPException(400, "Only CSV and PDF statement files are supported")
     result = parse_csv_bytes(content)
     if not result.headers:
         raise HTTPException(400, "CSV appears to be empty")
+    if result.total_rows > HARD_ROW_LIMIT:
+        raise HTTPException(
+            413,
+            f"This file has {result.total_rows:,} rows; the limit is {HARD_ROW_LIMIT:,}."
+            " Nothing was imported — split the statement into smaller files.",
+        )
+    # Keep the bytes server-side so commit reads the file instead of a row
+    # array the browser had to materialise and POST back.
+    sweep_expired()
+    session = create_session(
+        household_id=user.household_id,
+        file_name=file.filename or "",
+        content=content,
+        delimiter=result.delimiter,
+        headers=result.headers,
+        total_rows=result.total_rows,
+    )
     return {
         "file_name": file.filename,
+        "format": "csv",
         "headers": result.headers,
         "delimiter": result.delimiter,
         "total_rows": result.total_rows,
         "rows": result.rows,  # preview rows (up to 500)
+        "truncated": result.truncated,
+        "session_token": session.token,
         "guessed_mapping": guess_field_mapping(result.headers),
     }
 
@@ -83,6 +158,32 @@ def commit(
     config = CsvMappingConfig(**payload.config)
     if not config.account_id:
         raise HTTPException(400, "A target account is required")
+    if not payload.session_token and not payload.rows:
+        raise HTTPException(400, "No import session or rows supplied")
+    if payload.session_token:
+        try:
+            session = load_session(payload.session_token, user.household_id)
+        except ImportSessionError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        if session.total_rows > HARD_ROW_LIMIT:
+            raise HTTPException(
+                413,
+                f"This file has {session.total_rows:,} rows; the limit is {HARD_ROW_LIMIT:,}."
+                " Nothing was imported.",
+            )
+        try:
+            batch = commit_csv_session(
+                db,
+                household_id=user.household_id,
+                user=user,
+                session=session,
+                config=config,
+            )
+        except ValueError as exc:
+            raise HTTPException(413, str(exc)) from exc
+        finally:
+            discard_session(payload.session_token)
+        return ImportBatchOut.model_validate(batch)
     batch = commit_csv_import(
         db,
         household_id=user.household_id,

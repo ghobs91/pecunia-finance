@@ -13,6 +13,7 @@ Resolution order (deterministic):
 
 from __future__ import annotations
 
+import re
 import uuid
 
 from sqlalchemy import func, select
@@ -221,3 +222,113 @@ def transactions_for_pattern(
         .limit(500)
     ).all()
     return [t for t in rows if rule_matches(rule, t.payee, t.original_description)][:limit]
+
+
+_FILLER_PATTERN = re.compile(
+    r"\b(?:anything|everything|any|all|transactions?|purchases?|payments?|charges?|"
+    r"from|with|that|this|these|those|the|a|an|of|and|or|to|in|on|for|when|where|"
+    r"merchant|payee|description|contains?|including|include|like|is|are|my|our)\b"
+)
+
+
+def _fallback_rule_pattern(description: str) -> str:
+    text = normalize_text(description)
+    stripped = _FILLER_PATTERN.sub(" ", text)
+    pattern = re.sub(r"\s+", " ", stripped).strip()
+    if len(pattern) < 2:
+        pattern = text
+    return pattern[:200].strip() or text
+
+
+def _parse_translate_json(content: str) -> dict:
+    import json
+
+    raw = (content or "").strip()
+    if not raw:
+        raise ValueError("empty LLM response")
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("LLM response was not JSON")
+    payload = json.loads(raw[start : end + 1])
+    if not isinstance(payload, dict):
+        raise ValueError("LLM response was not an object")
+    return payload
+
+
+async def translate_rule(
+    db: Session,
+    household_id: uuid.UUID,
+    *,
+    description: str,
+    category_id: uuid.UUID | None = None,
+) -> dict:
+    """Translate a plain-English rule into a pattern, then preview real matches.
+
+    The LLM only proposes the pattern; the match count and examples are always
+    computed deterministically against the household's transactions.
+    """
+    from app.llm.client import LlmUnavailableError, get_llm_client
+    from app.llm.prompts import RULE_TRANSLATOR_PROMPT_TEMPLATE, RULE_TRANSLATOR_SYSTEM_PROMPT
+
+    category_name = None
+    if category_id is not None:
+        cat = db.get(Category, category_id)
+        if cat is None or cat.household_id != household_id:
+            from fastapi import HTTPException
+
+            raise HTTPException(404, "Category not found")
+        category_name = cat.name
+
+    pattern = ""
+    rationale = ""
+    confidence = 0.0
+    client = get_llm_client(db)
+    try:
+        content = await client.complete(
+            system=RULE_TRANSLATOR_SYSTEM_PROMPT,
+            prompt=RULE_TRANSLATOR_PROMPT_TEMPLATE.format(
+                description=description.strip(),
+                category_line=f"Target category: {category_name}" if category_name else "",
+            ),
+            max_tokens=250,
+        )
+        parsed = _parse_translate_json(content)
+        proposed = normalize_text(str(parsed.get("pattern") or ""))
+        if proposed:
+            pattern = proposed[:200].strip()
+            rationale = str(parsed.get("rationale") or "").strip()[:300] or "Proposed by the model from your description."
+            confidence = max(0.0, min(1.0, float(parsed.get("confidence") or 0.0)))
+    except (LlmUnavailableError, Exception) as exc:  # noqa: BLE001 - fall back deterministically
+        rationale = f"Used a direct keyword match because the model was unavailable ({type(exc).__name__})."
+        confidence = 0.3
+
+    if not pattern:
+        pattern = _fallback_rule_pattern(description)
+        rationale = rationale or "Used the key words from your description."
+        confidence = max(confidence, 0.3) if confidence else 0.3
+    if len(pattern) < 2:
+        pattern = normalize_text(description)[:200]
+        confidence = min(confidence, 0.2)
+
+    preview_rule = CategorizationRule(description_pattern=pattern)
+    matches = count_matches(db, household_id, preview_rule)
+    examples = transactions_for_pattern(db, household_id, pattern, limit=5)
+    return {
+        "description": description,
+        "pattern": pattern,
+        "rationale": rationale,
+        "confidence": round(confidence, 2),
+        "matches": matches,
+        "category_id": category_id,
+        "category_name": category_name,
+        "examples": [
+            {
+                "transaction_id": str(t.id),
+                "posted_date": t.posted_date.isoformat(),
+                "payee": t.payee or t.original_description or "",
+                "amount": float(t.amount),
+                "category_id": str(t.category_id) if t.category_id else None,
+            }
+            for t in examples
+        ],
+    }

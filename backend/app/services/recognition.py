@@ -15,7 +15,7 @@ The rules here are deterministic and re-runnable. They only ever write
 and only flag transfers the user has not already decided about. The flag is
 reversible from the UI, and this module never clears it.
 
-Two mechanisms, in this order:
+Three mechanisms, in this order:
 
 1. **Liability credits** — a positive amount on a credit card, loan or mortgage
    account is a payment or a statement credit, never income. Refunds and
@@ -23,6 +23,12 @@ Two mechanisms, in this order:
 2. **Matched pairs** — the same amount moving out of one household account and
    into another within a few days, with exactly one candidate on each side.
    Both legs are flagged so neither counts as income or spending.
+3. **Card payments** — the checking-side leg of a credit-card payment is the
+   same money as the card's purchases: flagging it as a transfer is what keeps
+   "Bill Payments" out of the spending breakdown. Every recognised card payment
+   is flagged (see `services.card_payments`); only the purchases on the card
+   count as spending, so a card whose rows are missing leaves a reported gap
+   rather than a payment pretending to be a bill.
 """
 
 from __future__ import annotations
@@ -34,8 +40,9 @@ from decimal import Decimal
 
 from app.imports.csv_import import normalize_text
 from app.logging_conf import get_logger
-from app.models.accounts import FinancialAccount
+from app.models.accounts import FinancialAccount, Institution
 from app.models.transactions import Category, Transaction
+from app.services.card_payments import flag_card_payments
 from app.services.category_hints import INVESTMENT_CATEGORY_NAME
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -75,14 +82,15 @@ REFUND_HINTS = ("refund", "return", "reversal", "chargeback", "dispute")
 # connector lookback against a thirteen-month statement) the pair matcher
 # cannot find it, so the bank's label is the best signal available.
 #
-# A credit card payment is deliberately NOT in this list: it is a bill payment
-# to a third party, categorised as such. It is only excluded from spending when
-# the card's own account is in the ledger and the pair matcher flags both legs.
+# A credit card payment is deliberately NOT in this list: the bank's label only
+# says a bill was paid, and only the card's own rows show what it bought.
+# `services.card_payments` recognises those payments by name and flags them.
 TRANSFER_CATEGORY_HINTS = (
     "transfers",
     "internal transfer",
     "savings",
     "securities trades",
+    "mortgage",
 )
 
 
@@ -248,7 +256,7 @@ def detect_internal_transfers(
 # Categories that *mean* "this money stayed inside the household". Rows
 # imported by a release that did not set the transfer flag from the bank's own
 # classification are repaired from their category, which is the same evidence.
-TRANSFER_CATEGORY_NAMES = ("internal transfer", INVESTMENT_CATEGORY_NAME.lower())
+TRANSFER_CATEGORY_NAMES = ("internal transfer", INVESTMENT_CATEGORY_NAME.lower(), "mortgage")
 
 
 def align_transfer_flags(db: Session, *, household_id) -> int:
@@ -303,6 +311,19 @@ def recognize_household(db: Session, *, household_id: uuid.UUID, since: date | N
     # then only sees payments whose counter-leg was never imported.
     pairs = detect_internal_transfers(db, household_id=household_id, since=since)
     transfers = flag_liability_credits(transactions, accounts)
+    institution_names = {
+        institution.id: institution.name
+        for institution in db.scalars(
+            select(Institution).where(Institution.household_id == household_id)
+        ).all()
+    }
+    cards = flag_card_payments(
+        db,
+        household_id=household_id,
+        transactions=transactions,
+        accounts=accounts,
+        institution_names=institution_names,
+    )
     db.flush()
     categories = income_categories(db, household_id)
     income = recognize_income(
@@ -314,6 +335,7 @@ def recognize_household(db: Session, *, household_id: uuid.UUID, since: date | N
         "income_categorized": income,
         "pairs_flagged": pairs,
         "flags_aligned": aligned,
+        **cards,
     }
     log.info("recognition_complete", **{k: v for k, v in summary.items()})
     return summary

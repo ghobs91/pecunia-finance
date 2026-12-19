@@ -422,3 +422,158 @@ def test_uncategorized_filter(client, db):
     db.commit()
     rows = client.get("/api/transactions", params={"uncategorized_only": True}).json()
     assert [r["payee"] for r in rows] == ["Loose"]
+
+
+def test_merchant_detail_endpoint(client, db):
+    owner, acct = _setup(client, db)
+    hh = owner["user"]["household_id"]
+    cat = _category(db, hh, "Groceries")
+    merchant = Merchant(
+        household_id=hh, name="Kroger", normalized_name="kroger", default_category_id=cat.id
+    )
+    db.add(merchant)
+    db.flush()
+    _txn(db, hh, acct, "KROGER", merchant=merchant)
+    db.commit()
+
+    body = client.get(f"/api/merchants/{merchant.id}").json()
+    assert body["name"] == "Kroger"
+    assert body["category_name"] == "Groceries"
+    assert body["transaction_count"] == 1
+
+
+def test_merchant_detail_describes_the_statement_window(client, db):
+    owner, acct = _setup(client, db)
+    hh = owner["user"]["household_id"]
+    brokerage = _household_and_account(db, owner, name="Brokerage")
+    groceries = _category(db, hh, "Groceries")
+    merchant = Merchant(household_id=hh, name="Safeway", normalized_name="safeway")
+    db.add(merchant)
+    db.flush()
+
+    inside = _txn(db, hh, acct, "SAFEWAY #123", -40.0, day=date(2026, 3, 5), merchant=merchant)
+    inside.original_description = "SAFEWAY STORE 123 03/05 CARD 9876"
+    _txn(db, hh, brokerage, "WEB PAYMENT", -5.0, day=date(2026, 3, 9), merchant=merchant)
+    _txn(db, hh, acct, "SAFEWAY #123", -60.0, day=date(2026, 1, 2), merchant=merchant, category=groceries)
+    _txn(db, hh, acct, "SAFEWAY #123", -70.0, day=date(2026, 5, 2), merchant=merchant)
+    db.commit()
+
+    body = client.get(
+        f"/api/merchants/{merchant.id}",
+        params={"start_date": "2026-03-01", "end_date": "2026-03-31"},
+    ).json()
+
+    assert body["transaction_count"] == 4  # all time, from the management row
+    assert body["period_transactions"] == 2
+    assert body["period_total"] == 45.0
+    assert body["uncategorized_transactions"] == 2
+    assert body["first_seen"] == "2026-01-02"
+    assert body["last_seen"] == "2026-05-02"
+    assert {account["name"] for account in body["accounts"]} == {"Checking", "Brokerage"}
+    checking = next(a for a in body["accounts"] if a["name"] == "Checking")
+    assert checking["transaction_count"] == 1 and checking["total"] == 40.0
+    descriptors = [d["text"] for d in body["descriptors"]]
+    assert "SAFEWAY STORE 123 03/05 CARD 9876" in descriptors
+    assert "WEB PAYMENT" in descriptors
+
+
+def test_categorize_merchant_sets_default_without_touching_history(client, db):
+    owner, acct = _setup(client, db)
+    hh = owner["user"]["household_id"]
+    groceries = _category(db, hh, "Groceries")
+    merchant = Merchant(household_id=hh, name="Amazon", normalized_name="amazon")
+    db.add(merchant)
+    db.flush()
+    txn = _txn(db, hh, acct, "AMAZON", merchant=merchant)
+    db.commit()
+
+    resp = client.post(
+        f"/api/merchants/{merchant.id}/categorize",
+        json={"category_id": str(groceries.id)},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["merchant"]["category_name"] == "Groceries"
+    assert body["updated_transactions"] == 0
+    db.expire_all()
+    assert db.get(Merchant, merchant.id).default_category_id == groceries.id
+    assert db.get(Transaction, txn.id).category_id is None
+    assert db.get(Transaction, txn.id).category_source == "none"
+
+
+def test_categorize_merchant_applies_to_period_and_skips_allocated_rows(client, db):
+    owner, acct = _setup(client, db)
+    hh = owner["user"]["household_id"]
+    dining = _category(db, hh, "Dining")
+    groceries = _category(db, hh, "Groceries")
+    merchant = Merchant(
+        household_id=hh, name="Amazon", normalized_name="amazon", default_category_id=dining.id
+    )
+    db.add(merchant)
+    db.flush()
+    in_period = _txn(
+        db, hh, acct, "AMAZON 1", merchant=merchant, category=dining, source="merchant",
+        day=date(2026, 3, 5),
+    )
+    outside = _txn(
+        db, hh, acct, "AMAZON 2", merchant=merchant, category=dining, source="merchant",
+        day=date(2026, 4, 5),
+    )
+    split_txn = _txn(
+        db, hh, acct, "AMAZON 3", merchant=merchant, category=dining, source="merchant",
+        day=date(2026, 3, 6),
+    )
+    transfer = _txn(
+        db, hh, acct, "AMAZON 4", merchant=merchant, category=dining, source="merchant",
+        day=date(2026, 3, 7),
+    )
+    transfer.is_transfer = True
+    db.add(TransactionSplit(transaction_id=split_txn.id, category_id=dining.id, amount=-10.0))
+    db.commit()
+
+    resp = client.post(
+        f"/api/merchants/{merchant.id}/categorize",
+        json={
+            "category_id": str(groceries.id),
+            "apply_existing": True,
+            "start_date": "2026-03-01",
+            "end_date": "2026-03-31",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["updated_transactions"] == 1
+    assert body["skipped_transactions"] == 2
+    db.expire_all()
+    fixed = db.get(Transaction, in_period.id)
+    assert fixed.category_id == groceries.id
+    assert fixed.category_source == "user"
+    assert db.get(Transaction, outside.id).category_id == dining.id
+    assert db.get(Transaction, split_txn.id).category_id == dining.id
+    assert db.get(Transaction, transfer.id).category_id == dining.id
+    assert db.get(Merchant, merchant.id).default_category_id == groceries.id
+
+
+def test_categorize_merchant_can_clear_default_and_history(client, db):
+    owner, acct = _setup(client, db)
+    hh = owner["user"]["household_id"]
+    groceries = _category(db, hh, "Groceries")
+    merchant = Merchant(
+        household_id=hh, name="Target", normalized_name="target",
+        default_category_id=groceries.id,
+    )
+    db.add(merchant)
+    db.flush()
+    txn = _txn(db, hh, acct, "TARGET", merchant=merchant, category=groceries, source="user")
+    db.commit()
+
+    body = client.post(
+        f"/api/merchants/{merchant.id}/categorize",
+        json={"category_id": None, "apply_existing": True},
+    ).json()
+    assert body["merchant"]["default_category_id"] is None
+    assert body["updated_transactions"] == 1
+    db.expire_all()
+    cleared = db.get(Transaction, txn.id)
+    assert cleared.category_id is None
+    assert cleared.category_source == "none"

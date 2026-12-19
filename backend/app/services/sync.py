@@ -65,6 +65,11 @@ _ACCOUNT_TYPE_RULES: list[tuple[str, str]] = [
     ("retirement", "retirement"),
     ("brokerage", "brokerage"),
     ("invest", "brokerage"),
+    ("529", "education_savings"),
+    ("college savings", "education_savings"),
+    ("college fund", "education_savings"),
+    ("coverdell", "education_savings"),
+    ("education savings", "education_savings"),
     ("credit", "credit_card"),
     ("debit card", "checking"),
     ("checking", "checking"),
@@ -73,6 +78,16 @@ _ACCOUNT_TYPE_RULES: list[tuple[str, str]] = [
     ("savings", "savings"),
     ("certificate of deposit", "certificate_of_deposit"),
     (" cd", "certificate_of_deposit"),
+    # Card brands. These run last on purpose: a deposit account whose name also
+    # carries a card brand ("Mastercard Savings Plan", "Visa Money Market")
+    # must keep the deposit type it already matched above. Without these rules a
+    # card like "Chase Sapphire Preferred" falls through to other_asset and its
+    # negative balance is counted as an asset instead of a liability.
+    ("sapphire", "credit_card"),
+    ("amex", "credit_card"),
+    ("american express", "credit_card"),
+    ("mastercard", "credit_card"),
+    ("visa", "credit_card"),
 ]
 
 

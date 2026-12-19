@@ -41,10 +41,23 @@ HINT_CATEGORY_MAP: dict[str, str] = {
     "phone": "Internet & Phone",
     "internet": "Internet & Phone",
     "insurance": "Insurance",
-    "mortgage": "Housing",
+    "mortgage": "Mortgage",
     "taxes": "Taxes",
     "loans": "Loan Payments",
     "entertainment": "Entertainment",
+    "childcare": "Childcare",
+    "child care": "Childcare",
+    "daycare": "Childcare",
+    "education": "Education",
+    "tuition": "Education",
+    # Haircuts, nails, spa, grooming. Some banks file these under "Personal"
+    # or "Beauty", which is the same money.
+    "personal care": "Personal Care",
+    "personal": "Personal Care",
+    "beauty": "Personal Care",
+    # Hardware stores and homeware are goods for the home, not the cost of it.
+    "home improvement": "Home Goods",
+    "hardware": "Home Goods",
     # Only genuine account-to-account movements are "Internal Transfer": money
     # sent to a card issuer is a bill, and money sent to a brokerage is an
     # investment contribution. Both still leave the household ledger alone, but
@@ -60,8 +73,13 @@ HINT_CATEGORY_MAP: dict[str, str] = {
 # (name, kind, is_essential, color)
 HINT_CATEGORY_DEFINITIONS: dict[str, tuple[str, bool, str | None]] = {
     "Taxes": ("expense", True, "#b91c1c"),
+    "Mortgage": ("transfer", False, "#0d9488"),
     "Loan Payments": ("expense", True, "#4b5563"),
     "Bill Payments": ("expense", True, "#c2410c"),
+    "Childcare": ("expense", True, "#db2777"),
+    "Education": ("expense", False, "#4f46e5"),
+    "Personal Care": ("expense", False, "#c026d3"),
+    "Home Goods": ("expense", False, "#0f766e"),
     # Not spending: the money moved to the household's own brokerage. Kept in a
     # "transfer" kind so it never inflates the expense side, while still being
     # nameable in reports.

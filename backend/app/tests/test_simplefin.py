@@ -569,6 +569,11 @@ def test_infer_account_type_rules():
         ("High-Yield Savings", "savings"),
         ("Rewards Credit Card", "credit_card"),
         ("Visa Credit", "credit_card"),
+        # Card brands in a card name, still after the deposit keywords.
+        ("Chase Sapphire Preferred (8902)", "credit_card"),
+        ("Amex Platinum", "credit_card"),
+        ("Mastercard Savings Plan (3008)", "savings"),
+        ("Visa Money Market", "money_market"),
         ("Money Market Sweep", "money_market"),
         ("12-Month CD", "certificate_of_deposit"),
         ("Certificate of Deposit 6mo", "certificate_of_deposit"),
@@ -584,6 +589,7 @@ def test_infer_account_type_rules():
     ]
     for name, expected in cases:
         assert infer_account_type(name) == expected, name
+
 
 
 def test_update_account_type_renormalizes_balance(client, db):

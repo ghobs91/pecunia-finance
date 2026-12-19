@@ -168,5 +168,10 @@ def test_new_household_starts_with_starter_categories(client):
 
     categories = client.get("/api/categories").json()
     names = {c["name"] for c in categories}
-    assert {"Groceries", "Housing", "Subscriptions", "Salary"} <= names
+    assert {"Groceries", "Mortgage", "Subscriptions", "Salary", "Childcare", "Education"} <= names
+    assert "Housing" not in names
+    # Discretionary personal care (haircuts, nails, spa) has no better home.
+    assert "Personal Care" in names
+    # Goods for the home.
+    assert "Home Goods" in names and "Household" not in names
     assert all(c["kind"] in {"income", "expense", "transfer", "uncategorized"} for c in categories)

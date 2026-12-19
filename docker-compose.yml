@@ -19,6 +19,52 @@ services:
       timeout: 5s
       retries: 12
 
+  # Nightly PostgreSQL backup. Uses the same postgres major version as `db`
+  # so pg_dump/pg_restore always match the server. Writes verified, checksummed
+  # dumps to ./backups on the host, so they survive `docker compose down -v`.
+  # Optionally encrypts and copies each dump to BACKUP_OFFSITE_DIR (a second
+  # disk or mounted NAS share) — see docs/backup.md.
+  backup:
+    build:
+      context: .
+      dockerfile: docker/backup.Dockerfile
+    image: pecunia-backup
+    user: "${BACKUP_UID:-0}:${BACKUP_GID:-0}"
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: ${POSTGRES_USER:-pecunia}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-change_me_dev_only}
+      PGDATABASE: ${POSTGRES_DB:-pecunia}
+      BACKUP_DIR: /backups
+      BACKUP_AT: ${BACKUP_AT:-03:15}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      BACKUP_ON_START: ${BACKUP_ON_START:-true}
+      BACKUP_OFFSITE_DIR: /offsite
+      BACKUP_OFFSITE_ENABLED: ${BACKUP_OFFSITE_DIR:+true}
+      BACKUP_ENCRYPT_PASSPHRASE: ${BACKUP_ENCRYPT_PASSPHRASE:-}
+      BACKUP_OFFSITE_ALLOW_PLAINTEXT: ${BACKUP_OFFSITE_ALLOW_PLAINTEXT:-false}
+    volumes:
+      - ./backups:/backups
+      - ./docker/backup.sh:/usr/local/bin/backup.sh:ro
+      # Only meaningful when BACKUP_OFFSITE_DIR is set; the fallback directory
+      # stays empty because BACKUP_OFFSITE_ENABLED is then unset.
+      - ${BACKUP_OFFSITE_DIR:-/tmp/pecunia-offsite-disabled}:/offsite
+    command: ["/bin/sh", "/usr/local/bin/backup.sh"]
+    stop_grace_period: 30s
+    healthcheck:
+      # Unhealthy when the newest successful dump is older than two days.
+      test: ["CMD-SHELL", "test -f /backups/status.json && test $$(( $$(date +%s) - $$(stat -c %Y /backups/status.json) )) -lt 172800"]
+      interval: 1h
+      timeout: 10s
+      retries: 2
+
   backend:
     build:
       context: .

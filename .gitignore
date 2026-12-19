@@ -155,3 +155,6 @@ __pycache__/
 # local agent tool state
 .serena/
 .DS_Store
+
+# database dumps (backups/ holds real financial data — never commit)
+/backups/

@@ -67,6 +67,12 @@ class Cdp {
     });
   }
 
+  on(method, handler) {
+    if (!this.handlers.has(method)) this.handlers.set(method, new Set());
+    this.handlers.get(method).add(handler);
+    return () => this.handlers.get(method)?.delete(handler);
+  }
+
   once(method, timeoutMs = 20_000) {
     return new Promise((resolve, reject) => {
       const handler = (params) => {
@@ -195,6 +201,59 @@ async function newPage(endpoint) {
   await cdp.send("Network.enable");
   return cdp;
 }
+
+const OVERFLOW_PROBE = `(() => {
+  const inScroller = (node) => {
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      if (style.overflowX === "auto" || style.overflowX === "scroll") return true;
+    }
+    return false;
+  };
+  return {
+    innerWidth: window.innerWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+    offenders: Array.from(document.querySelectorAll("main *"))
+      .filter((node) => node.getBoundingClientRect().right > window.innerWidth + 1 && !inScroller(node))
+      .slice(0, 3)
+      .map((node) => node.getAttribute("class") || node.tagName),
+  };
+})()`;
+
+/**
+ * A dialog is not covered by the page probe above: it is `position: fixed`, so a
+ * child wider than the panel spills out of the padding box and is clipped at the
+ * edge instead of widening the document. That is how a single long merchant name
+ * silently cut off every row of the categorizer wizard.
+ */
+const DIALOG_PROBE = `(() => {
+  const dialog = document.querySelector('[role="dialog"]');
+  if (!dialog) return null;
+  const style = getComputedStyle(dialog);
+  const rect = dialog.getBoundingClientRect();
+  const contentRight = rect.right - parseFloat(style.paddingRight);
+  const offenders = [];
+  const walk = (node) => {
+    const box = node.getBoundingClientRect();
+    if (box.width === 0 && box.height === 0) return;
+    // The close button (and anything else out of flow) is deliberately parked
+    // in the panel's padding: it cannot push the layout, so skip its subtree.
+    if (/^(absolute|fixed)$/.test(getComputedStyle(node).position)) return;
+    if (box.right > contentRight + 1) {
+      offenders.push(String(node.className ?? node.tagName).slice(0, 40) + " → " + Math.round(box.right));
+    }
+    for (const child of node.children) walk(child);
+  };
+  for (const child of dialog.children) walk(child);
+  return {
+    innerWidth: window.innerWidth,
+    width: Math.round(rect.width),
+    left: Math.round(rect.left),
+    right: Math.round(rect.right),
+    contentRight: Math.round(contentRight),
+    offenders: offenders.slice(0, 3),
+  };
+})()`;
 
 async function setViewport(cdp, width, height, mobile) {
   await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -470,6 +529,98 @@ async function main() {
     }))()`);
     check("reconnects and drops the offline banner", backOnline.online && !backOnline.banner);
 
+    // ------------------------------------------------------- pull to refresh
+    // The gesture only exists as a touch behaviour: matchMedia("(pointer: coarse)"),
+    // passive-listener workarounds for iOS, and a refetch storm are exactly the
+    // things a jsdom test cannot exercise.
+    await setViewport(cdp, 390, 844, true);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await cdp.navigate(`${BASE}/`);
+    await cdp.waitFor(`!!document.querySelector("[data-money]")`, { label: "pull-to-refresh dashboard" });
+    await sleep(500);
+
+    let apiRequests = 0;
+    const stopCounting = cdp.on("Network.requestWillBeSent", ({ request }) => {
+      if (request.url.includes("/api/")) apiRequests += 1;
+    });
+    const ptrState = () =>
+      cdp.eval(`(() => {
+        const node = document.querySelector("[data-pull-refresh]");
+        return node ? { phase: node.dataset.phase, pull: Number(node.dataset.pull), text: node.textContent.trim() } : null;
+      })()`);
+    const touch = (type, y) =>
+      cdp.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: type === "touchEnd" ? [] : [{ x: 195, y, id: 1 }],
+      });
+    const drag = async (from, to, steps = 5) => {
+      await touch("touchStart", from);
+      for (let index = 1; index <= steps; index += 1) {
+        await touch("touchMove", from + ((to - from) * index) / steps);
+        await sleep(50);
+      }
+    };
+
+    await drag(420, 660);
+    const pulled = await ptrState();
+    check(
+      "a downward drag arms pull-to-refresh",
+      pulled?.phase === "pulling" && pulled.pull >= 64,
+      JSON.stringify(pulled),
+    );
+    check("the indicator asks for the release", /release to refresh/i.test(pulled?.text ?? ""), pulled?.text ?? "");
+    await touch("touchEnd", 660);
+    const refreshing = await cdp
+      .waitFor(`document.querySelector("[data-pull-refresh]")?.dataset.phase === "refreshing"`, {
+        timeoutMs: 3_000,
+        label: "refreshing state",
+      })
+      .then(() => ptrState())
+      .catch(() => ptrState());
+    check("releasing past the threshold starts a refresh", refreshing?.phase === "refreshing", JSON.stringify(refreshing));
+    await cdp
+      .waitFor(`document.querySelector("[data-pull-refresh]")?.dataset.phase === "idle"`, {
+        timeoutMs: 10_000,
+        label: "idle after refresh",
+      })
+      .catch(() => undefined);
+    check("the refresh refetches the mounted queries", apiRequests > 0, `${apiRequests} /api requests`);
+    const settled = await ptrState();
+    check("the indicator settles back to idle", settled?.phase === "idle" && settled.pull === 0, JSON.stringify(settled));
+
+    // Scrolled pages belong to the browser's own overscroll, not to us.
+    await cdp.eval(`window.scrollTo(0, 600)`);
+    await sleep(200);
+    apiRequests = 0;
+    await drag(300, 520);
+    const scrolled = await ptrState();
+    await touch("touchEnd", 520);
+    await sleep(1_200);
+    check(
+      "a scrolled page never arms pull-to-refresh",
+      scrolled?.phase === "idle" && apiRequests === 0,
+      JSON.stringify({ ...scrolled, apiRequests }),
+    );
+
+    // A desktop pointer has no pull gesture at all.
+    await cdp.eval(`window.scrollTo(0, 0)`);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await setViewport(cdp, 1280, 800, false);
+    await cdp.navigate(`${BASE}/`);
+    await cdp.waitFor(`!!document.querySelector("[data-money]")`, { label: "desktop pointer" });
+    apiRequests = 0;
+    await drag(640, 860);
+    const desktop = await ptrState();
+    await touch("touchEnd", 860);
+    await sleep(800);
+    check(
+      "pull-to-refresh stays off for a desktop pointer",
+      desktop?.phase === "idle" && apiRequests === 0,
+      JSON.stringify({ ...desktop, apiRequests }),
+    );
+    stopCounting();
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+
     // ----------------------------------------------------------- screenshots
     await setViewport(cdp, 1280, 800, false);
     await cdp.navigate(`${BASE}/`);
@@ -485,25 +636,70 @@ async function main() {
     check("screenshots captured for the manifest", true, `${wide}, ${narrow}`);
 
     // A standalone app cannot pinch-zoom its way out of horizontal overflow, so
-    // every common phone width has to fit.
-    for (const width of [360, 390, 430, 720]) {
+    // every common phone width has to fit. 320px is the narrowest phone still in
+    // use (iPhone SE 1st gen / Galaxy Fold cover screen).
+    for (const width of [320, 360, 390, 430, 720]) {
       await setViewport(cdp, width, 844, true);
       await cdp.navigate(`${BASE}/`);
       await cdp.waitFor(`!!document.querySelector("[data-money]")`, { label: `overflow check ${width}` });
       await sleep(400);
-      const metrics = await cdp.eval(`(() => ({
-        innerWidth: window.innerWidth,
-        scrollWidth: document.documentElement.scrollWidth,
-        offenders: Array.from(document.querySelectorAll("main *"))
-          .filter((node) => node.getBoundingClientRect().right > window.innerWidth + 1)
-          .slice(0, 3)
-          .map((node) => node.getAttribute("class") || node.tagName),
-      }))()`);
+      const metrics = await cdp.eval(OVERFLOW_PROBE);
       check(
         `no horizontal overflow at ${width}px`,
         metrics.scrollWidth <= metrics.innerWidth + 1,
         `scrollWidth ${metrics.scrollWidth} vs ${metrics.innerWidth}${metrics.offenders.length ? ` · ${metrics.offenders.join(" | ")}` : ""}`,
       );
+    }
+
+    // The tab bar, filter rows and charts each add a horizontal risk that the
+    // dashboard alone does not cover — Settings' 13-tab strip used to widen the
+    // page at 360px while "/" stayed clean.
+    await setViewport(cdp, 390, 844, true);
+    for (const route of ["/spending", "/transactions", "/net-worth", "/cash-planning", "/investments", "/settings"]) {
+      await cdp.navigate(`${BASE}${route}`);
+      await cdp.waitFor(`document.body.innerText.length > 200`, { label: `overflow check ${route}` });
+      await sleep(300);
+      const metrics = await cdp.eval(OVERFLOW_PROBE);
+      check(
+        `no horizontal overflow on ${route} at 390px`,
+        metrics.scrollWidth <= metrics.innerWidth + 1,
+        `scrollWidth ${metrics.scrollWidth} vs ${metrics.innerWidth}${metrics.offenders.length ? ` · ${metrics.offenders.join(" | ")}` : ""}`,
+      );
+    }
+
+    // The dialogs are fixed-positioned, so their contents never widen the page:
+    // they are simply clipped. Triage (Alt+C) is the one every width can open.
+    for (const width of [320, 390]) {
+      await setViewport(cdp, width, 844, true);
+      await cdp.navigate(`${BASE}/`);
+      await cdp.waitFor(`!!document.querySelector("[data-money]")`, { label: `dialog check ${width}` });
+      for (const type of ["keyDown", "keyUp"]) {
+        await cdp.send("Input.dispatchKeyEvent", {
+          type,
+          key: "c",
+          code: "KeyC",
+          windowsVirtualKeyCode: 67,
+          modifiers: 1,
+          text: type === "keyDown" ? "ç" : undefined,
+        });
+      }
+      await cdp
+        .waitFor(`!!document.querySelector('[role="dialog"]')`, { timeoutMs: 10_000, label: "triage dialog" })
+        .catch(() => undefined);
+      await sleep(600);
+      const dialog = await cdp.eval(DIALOG_PROBE);
+      check(
+        `triage dialog fits inside the viewport at ${width}px`,
+        Boolean(dialog) && dialog.width <= dialog.innerWidth - 16 && dialog.left >= 6 && dialog.right <= dialog.innerWidth - 6,
+        dialog ? `${dialog.width}px wide at ${dialog.left}→${dialog.right}` : "dialog did not open",
+      );
+      check(
+        `triage dialog clips no content at ${width}px`,
+        Boolean(dialog) && dialog.offenders.length === 0,
+        dialog?.offenders.join(" | ") ?? "dialog did not open",
+      );
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await sleep(200);
     }
   } finally {
     try {

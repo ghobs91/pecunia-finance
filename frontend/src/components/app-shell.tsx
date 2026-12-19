@@ -30,11 +30,24 @@ import { DateRangePicker } from "@/components/date-range-picker";
 import { CommandPalette } from "@/components/command-palette";
 import { InstallPrompt } from "@/components/install-prompt";
 import { OfflineBanner } from "@/components/pwa-status";
+import { PullToRefresh } from "@/components/pull-to-refresh";
 import { QuickCategorize } from "@/components/quick-categorize";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
 
 const SIDEBAR_KEY = "pecunia.sidebar";
+
+/**
+ * Mobile tab styling lives in one place so the router links and the "More"
+ * button cannot drift apart. The active tab is a frosted pill floating inside
+ * the glass pane rather than a flat highlight on the bar itself.
+ */
+const MOBILE_TAB_CLASS =
+  "group relative flex h-[52px] flex-1 flex-col items-center justify-center gap-0.5 rounded-[22px] text-[10px] leading-none transition-all duration-300 ease-out active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const MOBILE_TAB_ACTIVE =
+  "bg-white/85 text-foreground ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(2,6,23,0.12),0_6px_16px_-6px_rgba(2,6,23,0.42),inset_0_1px_0_rgba(255,255,255,1)] dark:bg-white/[0.2] dark:ring-white/[0.14] dark:shadow-[0_1px_2px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.28)]";
+const MOBILE_TAB_IDLE = "text-muted-foreground hover:bg-white/40 hover:text-foreground dark:hover:bg-white/[0.06]";
+
 /** Pages that are driven by the shared date range. */
 const DATED_ROUTES = ["/", "/spending", "/net-worth", "/cash-planning"];
 
@@ -285,49 +298,47 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-6 px-3 py-5 pb-24 sm:px-5 sm:py-6 md:pb-8">
-          {children}
+        <main className="mx-auto w-full max-w-[1440px] flex flex-1 flex-col px-3.5 py-4 pb-28 sm:px-5 sm:py-6 md:pb-8">
+          <PullToRefresh>{children}</PullToRefresh>
         </main>
       </div>
 
-      {/* Mobile tab bar */}
+      {/* Mobile tab bar — a floating pane of liquid glass, not an edge-to-edge bar. */}
       <nav
         aria-label="Primary"
-        className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/95 backdrop-blur md:hidden safe-bottom"
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-3 pb-[max(env(safe-area-inset-bottom),0.5rem)] md:hidden"
       >
-        <ul className="flex items-stretch justify-around">
+        <div className="liquid-glass pointer-events-auto mx-auto flex w-full max-w-md items-stretch gap-0.5 overflow-hidden rounded-[28px] p-1.5">
           {MOBILE_TABS.map((item) => (
-            <li key={item.to} className="flex-1">
-              <NavLink
-                to={item.to}
-                end={item.end}
-                className={({ isActive }) =>
-                  cn(
-                    "flex flex-col items-center gap-0.5 py-2 text-2xs transition-colors",
-                    isActive ? "text-foreground" : "text-muted-foreground",
-                  )
-                }
-              >
-                {({ isActive }) => (
-                  <>
-                    <item.icon className={cn("h-5 w-5", isActive && "text-primary")} aria-hidden="true" />
-                    <span className={cn(isActive && "font-medium")}>{item.short ?? item.label}</span>
-                  </>
-                )}
-              </NavLink>
-            </li>
-          ))}
-          <li className="flex-1">
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(true)}
-              className="flex w-full flex-col items-center gap-0.5 py-2 text-2xs text-muted-foreground"
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) => cn(MOBILE_TAB_CLASS, isActive ? MOBILE_TAB_ACTIVE : MOBILE_TAB_IDLE)}
             >
-              <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
-              <span>More</span>
-            </button>
-          </li>
-        </ul>
+              {({ isActive }) => (
+                <>
+                  <item.icon
+                    className={cn(
+                      "h-[21px] w-[21px] transition-transform duration-300 group-active:scale-90",
+                      isActive && "text-primary",
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className={cn(isActive && "font-medium")}>{item.short ?? item.label}</span>
+                </>
+              )}
+            </NavLink>
+          ))}
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className={cn(MOBILE_TAB_CLASS, MOBILE_TAB_IDLE)}
+          >
+            <MoreHorizontal className="h-[21px] w-[21px] transition-transform duration-300 group-active:scale-90" aria-hidden="true" />
+            <span>More</span>
+          </button>
+        </div>
       </nav>
 
       <InstallPrompt />

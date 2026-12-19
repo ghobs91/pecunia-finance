@@ -11,7 +11,10 @@ const TabsList = React.forwardRef<
   <TabsPrimitive.List
     ref={ref}
     className={cn(
-      "inline-flex h-9 items-center justify-center rounded-lg bg-muted p-1 text-muted-foreground",
+      // A phone scrolls the strip sideways; a wide screen wraps. h-9 used to clip
+      // a multi-row list, and an unwrapped 13-tab strip (Settings) pushed the
+      // page wider than the viewport.
+      "inline-flex min-h-9 max-w-full items-center justify-start overflow-x-auto rounded-lg bg-muted p-1 text-muted-foreground sm:flex-wrap sm:justify-center sm:overflow-visible",
       className,
     )}
     {...props}

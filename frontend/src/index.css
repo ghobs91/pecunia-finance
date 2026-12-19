@@ -69,9 +69,29 @@
   }
   html {
     color-scheme: light;
+    /* Mobile browsers inflate font sizes on pages that look desktop-shaped,
+       which then overflows containers that were measured at the real size.
+       A PWA has no business being re-typeset by the OS. */
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    /* The app owns pull-to-refresh; keep the browser's own gesture from
+       firing on top of it (Chrome Android, Safari 16+). */
+    overscroll-behavior-y: contain;
+    /* A double tap on a control resolves immediately instead of waiting for a
+       pinch and zooming the page. Native apps never zoom on a double tap. */
+    touch-action: manipulation;
   }
   html.dark {
     color-scheme: dark;
+  }
+  /* A responsive grid that only defines its columns at a breakpoint leaves an
+     implicit `auto` column below it, and an `auto` track is sized to its widest
+     child's max-content. One wide table or long merchant name then widens the
+     page instead of scrolling inside its own card — the "zoom out to see it"
+     report. Implicit tracks become shrinkable; explicit `grid-cols-*` tracks are
+     untouched. */
+  .grid {
+    grid-auto-columns: minmax(0, 1fr);
   }
   body {
     @apply bg-background text-foreground antialiased;
@@ -88,6 +108,21 @@
 }
 
 @layer utilities {
+  /*
+   * Phones get one step up on the two smallest sizes. 11px captions and 12px
+   * meta text were readable on a laptop at 60cm, not in a hand.
+   */
+  @media (max-width: 639px) {
+    .text-2xs {
+      font-size: 0.75rem;
+      line-height: 1.0625rem;
+    }
+    .text-xs {
+      font-size: 0.8125rem;
+      line-height: 1.1875rem;
+    }
+  }
+
   /*
    * Privacy mode. Amounts are marked with data-money at the point they are
    * rendered, so masking is a single switch instead of ~100 call-site changes.
@@ -120,5 +155,67 @@
 
   .safe-bottom {
     padding-bottom: max(env(safe-area-inset-bottom), 0.25rem);
+  }
+
+  /*
+   * iOS-style floating glass. The pane is translucent, saturated and blurred;
+   * the specular sheen and rim are painted on pseudo-elements so the blur is
+   * applied once, not once per layer.
+   */
+  .liquid-glass {
+    position: relative;
+    isolation: isolate;
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.52), rgb(238 243 252 / 0.28));
+    border: 1px solid rgb(255 255 255 / 0.75);
+    box-shadow:
+      0 16px 36px -12px rgb(2 6 23 / 0.5),
+      0 2px 8px -2px rgb(2 6 23 / 0.22),
+      inset 0 1px 0 rgb(255 255 255 / 0.95),
+      inset 0 -10px 18px -14px rgb(255 255 255 / 0.95);
+    -webkit-backdrop-filter: blur(30px) saturate(200%) brightness(1.08);
+    backdrop-filter: blur(30px) saturate(200%) brightness(1.08);
+  }
+  .liquid-glass::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(105deg, transparent 12%, rgb(255 255 255 / 0.7) 34%, transparent 62%);
+    opacity: 0.5;
+    pointer-events: none;
+  }
+  .dark .liquid-glass {
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0.03));
+    border-color: rgb(255 255 255 / 0.18);
+    box-shadow:
+      0 22px 48px -16px rgb(0 0 0 / 0.85),
+      0 4px 14px -6px rgb(0 0 0 / 0.55),
+      inset 0 1px 0 rgb(255 255 255 / 0.24),
+      inset 0 -12px 20px -18px rgb(255 255 255 / 0.24);
+  }
+  /* On dark panes the sheen reads as a grey smear over the tabs, so the rim
+   * highlights alone carry the glass. */
+  .dark .liquid-glass::before {
+    background: none;
+  }
+}
+
+/*
+ * iOS Safari zooms the whole page in when a focused text field's font-size is
+ * under 16px, and it does not zoom back out — the layout stays enlarged and
+ * clipped, which is the "why is it zooming like a website" report. Phone-width
+ * fields are therefore forced to 16px so focus can never trigger it.
+ *
+ * This block sits outside the Tailwind layers on purpose: unlayered CSS beats
+ * every @layer rule, so it wins over `text-sm`/`text-xs` on the same element
+ * without an `!important`, and it also catches the bare <input>s that never go
+ * through components/ui (the date filters). Desktop keeps its denser sizes.
+ */
+@media (max-width: 639px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
+  select,
+  textarea {
+    font-size: 16px;
+    line-height: 1.4;
   }
 }

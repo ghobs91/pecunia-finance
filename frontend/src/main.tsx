@@ -7,7 +7,7 @@ import { AuthProvider } from "@/lib/auth";
 import { registerPwa } from "@/lib/pwa";
 import { ThemeProvider } from "@/lib/theme";
 import { PrivacyProvider } from "@/lib/privacy";
-import { Toaster } from "sonner";
+import AppToaster from "@/components/app-toaster";
 import "@/index.css";
 
 const queryClient = new QueryClient({
@@ -45,7 +45,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           </BrowserRouter>
         </PrivacyProvider>
       </ThemeProvider>
-      <Toaster position="bottom-right" closeButton richColors visibleToasts={3} />
+      <AppToaster />
     </QueryClientProvider>
   </React.StrictMode>,
 );

@@ -67,16 +67,23 @@ export function StatCard({
             <div
               data-money
               className={cn(
-                "font-semibold tabular-nums tracking-tight",
-                size === "large" ? "text-3xl" : "text-2xl",
+                "min-w-0 break-words font-semibold tabular-nums tracking-tight",
+                size === "large" ? "text-2xl sm:text-3xl" : "text-xl sm:text-2xl",
                 valueClass,
               )}
             >
               {value}
             </div>
           )}
+          {/* Half-width cards on a phone have no room for a 64px trend next to
+              a money figure; the charts below carry the shape. */}
           {!loading && spark && spark.length > 1 && (
-            <Sparkline values={spark} className="mb-1 shrink-0" width={size === "large" ? 96 : 64} height={size === "large" ? 28 : 20} />
+            <Sparkline
+              values={spark}
+              className="mb-1 hidden shrink-0 sm:block"
+              width={size === "large" ? 96 : 64}
+              height={size === "large" ? 28 : 20}
+            />
           )}
         </div>
         {delta !== undefined && delta !== null && !loading && (
@@ -113,6 +120,7 @@ export function StatCard({
 export function SectionCard({
   title,
   subtitle,
+  methodology,
   children,
   className,
   action,
@@ -120,6 +128,9 @@ export function SectionCard({
 }: {
   title: string;
   subtitle?: string;
+  /** Long "how this is computed" prose. Collapsed by default: on a phone a
+   *  six-line methodology paragraph pushes the actual chart off the first screen. */
+  methodology?: string;
   children: React.ReactNode;
   className?: string;
   action?: React.ReactNode;
@@ -134,7 +145,17 @@ export function SectionCard({
         </div>
         {action}
       </CardHeader>
-      <CardContent>{children}</CardContent>
+      <CardContent>
+        {children}
+        {methodology && (
+          <details className="mt-3 border-t pt-2.5">
+            <summary className="cursor-pointer text-2xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+              How this is computed
+            </summary>
+            <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">{methodology}</p>
+          </details>
+        )}
+      </CardContent>
     </Card>
   );
 }

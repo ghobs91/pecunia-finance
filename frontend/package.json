@@ -11,7 +11,8 @@
     "test:watch": "vitest",
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",
-    "verify:pwa": "vite build && node scripts/pwa-verify.mjs"
+    "verify:pwa": "vite build && node scripts/pwa-verify.mjs",
+    "verify:mobile": "node scripts/mobile-audit.mjs --skip-wizard"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.6",

@@ -148,7 +148,7 @@ export default function SettingsPage() {
       {message && <Alert>{message}</Alert>}
 
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList className="flex-wrap">
+        <TabsList>
           <TabsTrigger value="categories">Categories</TabsTrigger>
           <TabsTrigger value="rules">Rules</TabsTrigger>
           <TabsTrigger value="members">Members</TabsTrigger>
@@ -170,7 +170,7 @@ export default function SettingsPage() {
         <TabsContent value="categories">
           <SectionCard
             title="Categories"
-            subtitle="Essential categories drive the emergency-fund calculation."
+            subtitle="Essential categories feed the emergency-fund math."
           >
             <div className="mb-3 flex gap-2">
               <Input
@@ -231,7 +231,6 @@ export default function SettingsPage() {
         <TabsContent value="policy">
           <SectionCard
             title="Cash-reserve policy"
-            subtitle="Emergency-fund target in months of essential expenses."
           >
             <div className="flex items-end gap-2">
               <div className="space-y-1">
@@ -266,7 +265,7 @@ export default function SettingsPage() {
         <TabsContent value="allocation">
           <SectionCard
             title="Asset allocation targets"
-            subtitle="Shares as percentages (must be entered as 0–100)."
+            subtitle="Percentages, 0–100."
           >
             <div className="mb-3 grid gap-2 sm:grid-cols-[1fr_auto_auto_auto]">
               <Input
@@ -354,7 +353,7 @@ export default function SettingsPage() {
         <TabsContent value="backup">
           <SectionCard
             title="Local backup / export"
-            subtitle="Normalized data only — LLM conversations and raw import records included; connector secrets are exported as opaque encrypted blobs."
+            subtitle="Connector secrets are exported encrypted."
           >
             <div className="space-y-3">
               <div className="flex items-center gap-2">

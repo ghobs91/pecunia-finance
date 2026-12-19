@@ -57,8 +57,7 @@ export function PwaTab() {
     <div className="space-y-4">
       <SectionCard
         title="Install"
-        subtitle="Pecunia runs as its own window, launches from your dock or home screen, and opens offline."
-      >
+              >
         {installed ? (
           <div className="flex items-center gap-2 text-sm">
             <CheckCircle2 className="h-4 w-4 text-positive" aria-hidden="true" />
@@ -89,7 +88,7 @@ export function PwaTab() {
 
       <SectionCard
         title="Offline data"
-        subtitle="Read-only copies of the pages and figures you visited, stored by this browser so the app opens without a connection."
+        subtitle="Cached pages this browser keeps so the app opens offline."
         action={
           <div className="flex gap-1.5">
             <Button variant="outline" size="sm" onClick={offline.refresh} disabled={offline.loading}>
@@ -140,12 +139,7 @@ export function PwaTab() {
           </div>
         </dl>
         <p className="mt-3 text-xs text-muted-foreground">
-          These copies contain real balances and transactions from your household. They are wiped
-          automatically when you sign out, and this button wipes them by hand.
-        </p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Writes — categorizing, imports, settings — still require the connection. Offline is a read-only
-          mode.
+          Real balances, wiped automatically when you sign out. Writes still need a connection.
         </p>
       </SectionCard>
 

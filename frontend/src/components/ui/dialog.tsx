@@ -29,7 +29,12 @@ const DialogContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed left-[50%] top-[50%] z-50 grid w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border bg-background p-6 shadow-lg sm:rounded-lg max-h-[90vh] overflow-y-auto",
+        // `flex`, not `grid`: a single auto grid column is sized to its widest
+        // child's min-content, so one long unbreakable string (a Plaid merchant
+        // name, an IBAN) widened the column past the panel and everything after
+        // it was clipped at the edge. `min-w-0` on the children keeps the panel
+        // no wider than the viewport while still letting them shrink.
+        "fixed left-[50%] top-[50%] z-50 flex max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1.5rem)] max-w-lg translate-x-[-50%] translate-y-[-50%] flex-col gap-4 overflow-y-auto rounded-lg border bg-background p-6 shadow-lg [&>*]:min-w-0",
         className,
       )}
       {...props}

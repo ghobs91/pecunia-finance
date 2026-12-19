@@ -56,6 +56,7 @@ const settings = (overrides: Record<string, unknown> = {}) => ({
 });
 
 const get = vi.fn();
+const post = vi.fn();
 
 vi.mock("@/lib/api", async () => {
   const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
@@ -63,7 +64,7 @@ vi.mock("@/lib/api", async () => {
     ApiError: actual.ApiError,
     api: {
       get: (...args: unknown[]) => get(...args),
-      post: vi.fn(),
+      post: (...args: unknown[]) => post(...args),
       patch: vi.fn(),
       del: vi.fn(),
     },
@@ -82,6 +83,7 @@ function renderTab() {
 describe("ModelTab", () => {
   beforeEach(() => {
     get.mockReset();
+    post.mockReset();
   });
 
   it("names the model that is answering and lists saved servers", async () => {
@@ -108,5 +110,27 @@ describe("ModelTab", () => {
 
     expect(await screen.findByText(/Mock mode is on/)).toBeTruthy();
     expect(screen.getByText(/Nothing saved yet/)).toBeTruthy();
+  });
+
+  it("shows why model discovery failed next to the button", async () => {
+    const { ApiError } = await import("@/lib/api");
+    get.mockResolvedValue(settings({ active: null, endpoints: [] }));
+    post.mockRejectedValue(
+      new ApiError(
+        400,
+        "Nothing accepted a connection at http://192.168.1.220:8889/v1/models " +
+          "(host 192.168.1.220:8889), and the lookup is made by the Pecunia server",
+      ),
+    );
+    const { fireEvent } = await import("@testing-library/react");
+    renderTab();
+
+    fireEvent.change(await screen.findByLabelText("Base URL"), {
+      target: { value: "http://192.168.1.220:8889/v1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Find models" }));
+
+    // The reason must appear in this card: on a phone the card above is off-screen.
+    expect(await screen.findByText(/made by the Pecunia server/)).toBeTruthy();
   });
 });

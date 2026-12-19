@@ -86,7 +86,13 @@ export function ModelTab() {
         setForm((prev) => ({ ...prev, model: result.models[0] }));
       }
     },
-    onError: (err) => setError(describeError(err)),
+    onError: () => {
+      // Shown next to the button instead of in the card above: on a phone the
+      // "Add a model server" card is the only thing on screen, so a far-away
+      // alert made "Find models" look like it did nothing at all.
+      setModels([]);
+      setNote(null);
+    },
   });
 
   const save = useMutation({
@@ -184,7 +190,7 @@ export function ModelTab() {
     <div className="space-y-4">
       <SectionCard
         title="AI model"
-        subtitle="Where the analyst's answers come from. Keep it on your own machine if you want nothing to leave the network."
+        subtitle="Where the analyst's answers come from."
         action={
           <Button
             variant="outline"
@@ -211,8 +217,7 @@ export function ModelTab() {
             <Alert variant="warning">
               <p className="text-sm">
                 <span className="font-medium">Mock mode is on.</span> Answers are canned and no
-                model is called, so the analyst works without any server at all. Set{" "}
-                <code>LLM_MOCK_MODE=false</code> to talk to the model below.
+                model is called. Set <code>LLM_MOCK_MODE=false</code> to use a real server.
               </p>
             </Alert>
           )}
@@ -234,15 +239,13 @@ export function ModelTab() {
           )}
 
           <p className="text-xs text-muted-foreground">
-            The model server belongs to this installation, not to a household — everyone in the
-            household talks to the same model, and only an owner can change it.
+            One server for the whole household; only an owner can change it.
           </p>
         </div>
       </SectionCard>
 
       <SectionCard
         title={editing ? `Edit ${editing.name}` : "Add a model server"}
-        subtitle="Point at a server that is already running on this machine or your network."
       >
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
@@ -274,13 +277,22 @@ export function ModelTab() {
               id="model-base-url"
               placeholder={provider?.hint ?? "http://localhost:1234"}
               value={form.base_url}
-              onChange={(e) => setForm((prev) => ({ ...prev, base_url: e.target.value }))}
+              onChange={(e) => {
+                setForm((prev) => ({ ...prev, base_url: e.target.value }));
+                discover.reset();
+              }}
             />
             <p className="text-xs text-muted-foreground">
               {isOllama
                 ? "Run `ollama serve`, then `ollama pull qwen2.5:7b` (or any model)."
                 : "LM Studio: Developer → Start Server. llama.cpp: `llama-server -m model.gguf`. Unsloth: export a GGUF and serve it the same way."}
             </p>
+            {!isOllama && (
+              <p className="text-xs text-muted-foreground">
+                When Pecunia runs in Docker, `localhost` means the container: a server on the same
+                machine is `http://host.docker.internal:&lt;port&gt;/v1`.
+              </p>
+            )}
           </div>
 
           <div className="space-y-1">
@@ -319,6 +331,11 @@ export function ModelTab() {
               </Button>
             </div>
             {note && <p className="text-xs text-muted-foreground">{note}</p>}
+            {discover.isError && (
+              <p className="rounded-lg border border-destructive/40 p-3 text-xs text-destructive">
+                {describeError(discover.error)}
+              </p>
+            )}
             {models.length > 0 && (
               <button
                 type="button"
@@ -395,7 +412,7 @@ export function ModelTab() {
         </div>
       </SectionCard>
 
-      <SectionCard title="Saved model servers" subtitle="One is active at a time. Switching is instant.">
+      <SectionCard title="Saved model servers">
         {data.endpoints.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             Nothing saved yet — the analyst is using{" "}

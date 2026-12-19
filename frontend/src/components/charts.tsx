@@ -18,6 +18,17 @@ import {
   YAxis,
 } from "recharts";
 import { fmtMoney } from "@/lib/format";
+import { useIsPhone } from "@/lib/use-media-query";
+
+/**
+ * Recharts needs a pixel height, so a 280px chart stays 280px on a 390px phone
+ * where it is half the screen. Scale the default down on phones; explicit
+ * heights are scaled with the same ratio.
+ */
+function useChartHeight(desktopHeight: number): number {
+  const isPhone = useIsPhone();
+  return isPhone ? Math.round(desktopHeight * 0.78) : desktopHeight;
+}
 
 const axisProps = {
   tick: { fontSize: 11, fill: "hsl(var(--muted-foreground))" },
@@ -44,7 +55,7 @@ export function TimeSeriesArea({
   data,
   xKey = "date",
   series,
-  height = 280,
+  height,
   stacked = false,
   money = true,
 }: {
@@ -55,8 +66,9 @@ export function TimeSeriesArea({
   stacked?: boolean;
   money?: boolean;
 }) {
+  const resolvedHeight = useChartHeight(height ?? 280);
   return (
-    <ResponsiveContainer width="100%" height={height}>
+    <ResponsiveContainer width="100%" height={resolvedHeight}>
       <AreaChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
         <defs>
           {series.map((s) => (
@@ -107,8 +119,9 @@ export function TimeSeriesBar({
   height?: number;
   stacked?: boolean;
 }) {
+  const resolvedHeight = useChartHeight(height ?? 280);
   return (
-    <ResponsiveContainer width="100%" height={height}>
+    <ResponsiveContainer width="100%" height={resolvedHeight}>
       <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
         <XAxis dataKey={xKey} {...axisProps} minTickGap={24} />
@@ -133,7 +146,7 @@ export function SimpleLine({
   xKey = "date",
   yKey,
   color = "#2563eb",
-  height = 280,
+  height,
 }: {
   data: Record<string, unknown>[];
   xKey?: string;
@@ -141,8 +154,9 @@ export function SimpleLine({
   color?: string;
   height?: number;
 }) {
+  const resolvedHeight = useChartHeight(height ?? 280);
   return (
-    <ResponsiveContainer width="100%" height={height}>
+    <ResponsiveContainer width="100%" height={resolvedHeight}>
       <LineChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
         <XAxis dataKey={xKey} {...axisProps} minTickGap={24} />
@@ -156,13 +170,14 @@ export function SimpleLine({
 
 export function Donut({
   data,
-  height = 260,
+  height,
 }: {
   data: { name: string; value: number; color: string }[];
   height?: number;
 }) {
+  const resolvedHeight = useChartHeight(height ?? 260);
   return (
-    <ResponsiveContainer width="100%" height={height}>
+    <ResponsiveContainer width="100%" height={resolvedHeight}>
       <PieChart>
         <Pie
           data={data}

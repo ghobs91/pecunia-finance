@@ -63,8 +63,8 @@ export function FilterBar({
 }: FilterBarProps) {
   return (
     <section aria-label="Filters" className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-48 flex-1">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        <div className="relative w-full min-w-0 sm:w-auto sm:min-w-48 sm:flex-1">
           <Search className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             ref={searchRef}
@@ -84,12 +84,12 @@ export function FilterBar({
               <X className="h-3.5 w-3.5" />
             </button>
           ) : (
-            <kbd className="kbd absolute end-2 top-1/2 -translate-y-1/2">/</kbd>
+            <kbd className="kbd absolute end-2 top-1/2 hidden -translate-y-1/2 sm:inline-flex">/</kbd>
           )}
         </div>
 
         <Select value={filters.account} onValueChange={(value) => onChange({ account: value })}>
-          <SelectTrigger className="h-8 w-auto min-w-32 text-xs" aria-label="Filter by account">
+          <SelectTrigger className="h-8 w-auto min-w-0 flex-1 text-xs sm:min-w-32 sm:flex-none" aria-label="Filter by account">
             <SelectValue placeholder="All accounts" />
           </SelectTrigger>
           <SelectContent>
@@ -103,7 +103,7 @@ export function FilterBar({
         </Select>
 
         <Select value={filters.category} onValueChange={(value) => onChange({ category: value })}>
-          <SelectTrigger className="h-8 w-auto min-w-32 text-xs" aria-label="Filter by category">
+          <SelectTrigger className="h-8 w-auto min-w-0 flex-1 text-xs sm:min-w-32 sm:flex-none" aria-label="Filter by category">
             <SelectValue placeholder="All categories" />
           </SelectTrigger>
           <SelectContent>
@@ -116,7 +116,7 @@ export function FilterBar({
           </SelectContent>
         </Select>
 
-        <div className="flex items-center gap-1 rounded-md border px-1.5 py-0.5">
+        <div className="flex w-full items-center gap-1 rounded-md border px-1.5 py-0.5 sm:w-auto">
           <CalendarDays className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
           <input
             type="date"
@@ -124,7 +124,7 @@ export function FilterBar({
             max={filters.end}
             onChange={(event) => onChange({ start: event.target.value })}
             aria-label="Start date"
-            className="w-[7.5rem] bg-transparent text-xs tabular-nums outline-none"
+            className="min-w-0 flex-1 bg-transparent text-xs tabular-nums outline-none sm:w-[7.5rem] sm:flex-none"
           />
           <span className="text-2xs text-muted-foreground">→</span>
           <input
@@ -133,7 +133,7 @@ export function FilterBar({
             min={filters.start}
             onChange={(event) => onChange({ end: event.target.value })}
             aria-label="End date"
-            className="w-[7.5rem] bg-transparent text-xs tabular-nums outline-none"
+            className="min-w-0 flex-1 bg-transparent text-xs tabular-nums outline-none sm:w-[7.5rem] sm:flex-none"
           />
         </div>
 
@@ -240,7 +240,7 @@ export function FilterBar({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-2xs text-muted-foreground" aria-live="polite">
+        <p className="text-xs text-muted-foreground sm:text-2xs" aria-live="polite">
           {resultCount === totalCount ? (
             <>
               {resultCount} transactions in range

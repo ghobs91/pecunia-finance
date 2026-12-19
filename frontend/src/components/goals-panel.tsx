@@ -85,7 +85,7 @@ export function GoalsPanel() {
   return (
     <SectionCard
       title="Financial goals"
-      subtitle="Progress is the balance of the account you link to each goal — nothing is inferred from transactions."
+      subtitle="Progress is the balance of the linked account."
     >
       {progress.isLoading && <p className="text-sm text-muted-foreground">Loading goals…</p>}
       {progress.error && <Alert variant="warning">Could not load goals: {String(progress.error)}</Alert>}
@@ -256,7 +256,7 @@ export function GoalsPanel() {
           </div>
           {note && <p className="text-xs text-destructive">{note}</p>}
 
-          <CaveatList caveats={progress.data?.caveats ?? []} />
+          <CaveatList caveats={progress.data?.caveats ?? []} collapsible />
         </div>
       )}
     </SectionCard>

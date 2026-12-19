@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import type { AskContext } from "@/lib/ask";
 import { SectionCard } from "@/components/stat-card";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -13,6 +16,10 @@ export default function AssistantPage() {
   const [input, setInput] = useState("");
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [llmStatus, setLlmStatus] = useState<{ reachable: boolean; detail?: string } | null>(null);
+  const [context, setContext] = useState<AskContext | null>(null);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const autoSent = useRef(false);
   const { data: model } = useQuery({
     queryKey: ["model-settings"],
     queryFn: () => api.get<ModelSettings>("/llm/settings"),
@@ -31,20 +38,39 @@ export default function AssistantPage() {
   }, [messages]);
 
   const send = useMutation({
-    mutationFn: (text: string) =>
-      api.post<ChatResponse>("/llm/chat", { message: text, conversation_id: conversationId }),
+    mutationFn: (args: { text: string; context: AskContext | null }) =>
+      api.post<ChatResponse>("/llm/chat", {
+        message: args.text,
+        conversation_id: conversationId,
+        context: args.context
+          ? { type: args.context.type, id: args.context.id, title: args.context.title, facts: args.context.facts }
+          : null,
+      }),
     onSuccess: (resp) => {
       setMessages((m) => [...m, { role: "assistant", content: resp.reply }]);
       setConversationId(resp.conversation_id);
     },
   });
 
+  // A contextual "Ask about this" click arrives here with a structured ask.
+  useEffect(() => {
+    const ask = (location.state as { ask?: AskContext } | null)?.ask;
+    if (!ask || autoSent.current) return;
+    autoSent.current = true;
+    setContext(ask);
+    setMessages((m) => [...m, { role: "user", content: ask.prompt }]);
+    send.mutate({ text: ask.prompt, context: ask });
+    navigate(location.pathname, { replace: true, state: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.state]);
+
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim() || send.isPending) return;
-    setMessages((m) => [...m, { role: "user", content: input }]);
+    const text = input;
+    setMessages((m) => [...m, { role: "user", content: text }]);
     setInput("");
-    send.mutate(input);
+    send.mutate({ text, context });
   };
 
   return (
@@ -77,6 +103,20 @@ export default function AssistantPage() {
           </>
         }
       />
+
+      {context && (
+        <Alert className="mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Asking about <span className="font-medium">{context.title}</span>{" "}
+              <span className="text-muted-foreground">({context.type})</span>
+            </span>
+            <Button variant="ghost" size="sm" onClick={() => setContext(null)}>
+              Remove context
+            </Button>
+          </div>
+        </Alert>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <SectionCard title="Chat" className="lg:col-span-2">
@@ -114,17 +154,11 @@ export default function AssistantPage() {
         </SectionCard>
 
         <div className="space-y-4">
-          <SectionCard title="What the assistant can do" subtitle="Read-only tool gateway">
-            <ul className="list-inside list-disc space-y-1 text-sm text-muted-foreground">
-              <li>Household overview & net worth</li>
-              <li>Cash-flow and savings rate</li>
-              <li>Spending by category / merchant</li>
-              <li>Category changes vs prior periods</li>
-              <li>Recurring expense detection</li>
-              <li>Cash-reserve status & allocation</li>
-              <li>Asset allocation & drift</li>
-              <li>Data-quality status</li>
-            </ul>
+          <SectionCard title="What the assistant can do">
+            <p className="text-sm text-muted-foreground">
+              Net worth, cash flow, spending by category or merchant, recurring costs, reserves,
+              allocation and data quality — read-only, never writes.
+            </p>
           </SectionCard>
           <SectionCard title="Guardrails">
             <ul className="list-inside list-disc space-y-1 text-sm text-muted-foreground">

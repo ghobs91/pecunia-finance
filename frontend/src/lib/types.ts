@@ -115,6 +115,10 @@ export interface Transaction {
   status: string;
   is_recurring: boolean;
   source_transaction_id: string | null;
+  refund_of_id?: string | null;
+  refund_of_payee?: string | null;
+  refund_of_date?: string | null;
+  refund_of_amount?: number | null;
   import_batch_id: string | null;
   notes: string | null;
 }
@@ -211,6 +215,30 @@ export interface ManagedMerchant {
   category_name: string | null;
   exclude_from_reports: boolean;
   transaction_count: number;
+}
+
+export interface MerchantAccountSummary {
+  id: string;
+  name: string;
+  transaction_count: number;
+  total: number;
+}
+
+export interface MerchantDescriptorSummary {
+  text: string;
+  transaction_count: number;
+  last_seen: string | null;
+}
+
+/** GET /merchants/{id}?start_date&end_date — the merchant sheet payload. */
+export interface MerchantDetail extends ManagedMerchant {
+  first_seen: string | null;
+  last_seen: string | null;
+  period_transactions: number;
+  period_total: number;
+  uncategorized_transactions: number;
+  accounts: MerchantAccountSummary[];
+  descriptors: MerchantDescriptorSummary[];
 }
 
 export interface AlertItem {
@@ -373,6 +401,7 @@ export interface SpendingCategoryRow {
   category_id: string | null;
   category_name: string;
   is_essential: boolean;
+  category_group: "essential" | "non_essential";
   total: number;
   transaction_count: number;
   share_of_spending: number | null;
@@ -395,6 +424,7 @@ export interface Budget {
   amount: number;
   period: string;
   is_active: boolean;
+  rollover: boolean;
   notes: string | null;
 }
 
@@ -431,7 +461,16 @@ export interface BudgetStatus {
 
 export interface SpendingResponse {
   period: { start: string; end: string };
-  by_category: AnalyticResult & { metrics: { total_spending: number; categories: SpendingCategoryRow[] } };
+  by_category: AnalyticResult & {
+    metrics: {
+      total_spending: number;
+      essential_spending: number;
+      non_essential_spending: number;
+      essential_share: number | null;
+      non_essential_share: number | null;
+      categories: SpendingCategoryRow[];
+    };
+  };
   by_merchant: AnalyticResult & { metrics: { total_spending: number; merchants: SpendingMerchantRow[] } };
   growth: AnalyticResult;
   concentration: AnalyticResult;
@@ -588,7 +627,7 @@ export interface ImportConfig {
 
 export interface PreviewRow {
   row_number: number;
-  status: "new" | "duplicate" | "error";
+  status: "new" | "duplicate" | "probable" | "error";
   error?: string;
   external_id: string | null;
   posted_date: string | null;
@@ -603,6 +642,7 @@ export interface PreviewRow {
 export interface ImportPreviewResponse {
   rows: PreviewRow[];
   duplicate_count: number;
+  probable_count?: number;
   error_count: number;
   new_count: number;
   total_rows: number;
@@ -665,4 +705,396 @@ export interface ModelTestResult {
   latency_ms: number | null;
   reply: string | null;
   error: string | null;
+}
+
+// ---- Advisor -------------------------------------------------------------
+
+export type RiskTolerance = "conservative" | "moderate" | "aggressive";
+
+export interface AdvisorProfileFields {
+  birth_year: number | null;
+  partner_birth_year: number | null;
+  retirement_age: number | null;
+  risk_tolerance: RiskTolerance;
+  dependents: number | null;
+  annual_income_override: number | null;
+  essential_monthly_override: number | null;
+  checking_buffer_months: number;
+  target_emergency_months: number;
+  notes: string | null;
+}
+
+export interface AdvisorDerived {
+  as_of: string;
+  profile_exists: boolean;
+  age: number | null;
+  years_to_retirement: number | null;
+  retirement_age: number | null;
+  risk_tolerance: RiskTolerance;
+  dependents: number;
+  monthly_income: number;
+  monthly_essential: number;
+  monthly_expenses: number;
+  monthly_surplus: number;
+  savings_rate: number | null;
+  checking_balance: number;
+  savings_balance: number;
+  invested_balance: number;
+  total_cash: number;
+  checking_buffer_months: number;
+  target_emergency_months: number;
+  data_months_observed: number;
+  sources: Record<string, string>;
+}
+
+export interface AdvisorProfileResponse {
+  profile: AdvisorProfileFields | null;
+  derived: AdvisorDerived;
+}
+
+export interface SavingsOpportunity {
+  id: string;
+  kind:
+    "subscription_review" | "overlapping_subscriptions" | "spending_growth" | "fees" | "purchase_frequency";
+  title: string;
+  category: string;
+  merchant: string | null;
+  frequency: string;
+  current_monthly: number;
+  current_annual: number;
+  potential_monthly: number;
+  potential_annual: number;
+  confidence: "high" | "medium" | "low";
+  evidence: string[];
+  scenario: string;
+  counted_toward_total: boolean;
+}
+
+export interface SavingsReview {
+  inputs: Record<string, unknown>;
+  date_range: { start: string; end: string };
+  metrics: {
+    months_observed: number;
+    monthly_spending: number;
+    monthly_essential: number;
+    monthly_discretionary: number;
+    discretionary_share: number;
+    annual_income: number;
+    savings_rate: number | null;
+    opportunity_count: number;
+    potential_monthly_conservative: number;
+    potential_annual_conservative: number;
+    potential_monthly_full: number;
+    potential_annual_full: number;
+    projected_savings_rate_conservative: number | null;
+    opportunities: SavingsOpportunity[];
+    by_kind: { kind: string; count: number; potential_annual: number }[];
+  };
+  caveats: string[];
+  methodology: string;
+}
+
+export interface AllocationBucket {
+  key: string;
+  label: string;
+  current: number;
+  target: number;
+  /** target − current, in dollars. */
+  change: number;
+  current_share: number;
+  target_share: number;
+  /** target_share − current_share, in share points. */
+  drift: number;
+}
+
+export interface FundLabelEntry {
+  label: string;
+  notes: string | null;
+}
+
+export interface FundLabelsResponse {
+  sleeves: string[];
+  labels: Record<string, FundLabelEntry>;
+}
+
+export interface AllocationPlan {
+  metrics: {
+    profile: AdvisorDerived;
+    cash: {
+      checking_target: number;
+      checking_balance: number;
+      checking_gap: number;
+      savings_target: number;
+      savings_balance: number;
+      savings_gap: number;
+      emergency_months: number;
+      months_covered: number;
+      cash_surplus_above_targets: number;
+      deployable_now: number;
+    };
+    risk: {
+      target_volatility: number;
+      horizon_band: string;
+      expected_return: number;
+      volatility: number;
+      cagr: number;
+      worst_year: number;
+      max_drawdown: number;
+    };
+    target_allocation: {
+      buckets: AllocationBucket[];
+      total_current: number;
+      total_target: number;
+      note: string;
+    };
+    goals: {
+      goal_id: string;
+      name: string;
+      state: string;
+      required_monthly: number | null;
+      funded_monthly: number;
+    }[];
+    waterfall: { step: string; monthly: number; detail: string }[];
+    projection: {
+      horizon_years: number;
+      initial: number;
+      monthly_contribution: number;
+      deterministic_real_at_horizon: number;
+      deterministic_real_at_10y: number;
+      goal_coverage_ratio: number | null;
+      bootstrap_real: {
+        p10: number;
+        p50: number;
+        p90: number;
+        all_cash_p50: number;
+        note: string;
+      };
+    };
+    rolling_10y_real: { p10: number; p50: number; p90: number };
+    monthly_surplus: number;
+    monthly_investing: number;
+    warnings: string[];
+  };
+  caveats: string[];
+  methodology: string;
+}
+
+export interface TaxBreakBenefit {
+  kind: "deduction" | "credit" | "deferral" | "none";
+  label: string;
+  amount: number;
+  cap: number | null;
+  note: string;
+  selectable: boolean;
+  selected: boolean;
+  disabled: boolean;
+  disabled_reason: string | null;
+  estimated_savings: number;
+}
+
+export interface TaxBreakOpportunity {
+  id: string;
+  title: string;
+  tier: "high" | "medium" | "review";
+  tier_label: string;
+  why: string[];
+  summary: string;
+  deadline: string | null;
+  url: string;
+  irc: string | null;
+  section: string;
+  catalog_max_savings: number | null;
+  dismissed: boolean;
+  benefit: TaxBreakBenefit | null;
+}
+
+export interface TaxBreakPlan {
+  tax_year: number | null;
+  filing_status: "single" | "mfj";
+  filing_label: string;
+  marginal_rate: number;
+  taxable_income: number;
+  tax_before: number;
+  tax_after: number;
+  total_savings: number;
+  selected: string[];
+  items: Record<string, TaxBreakBenefit>;
+  assumptions: string[];
+}
+
+export interface TaxBreakReview {
+  name: string;
+  date_range: { start: string; end: string };
+  metrics: {
+    tax_year: number | null;
+    as_of: string;
+    counts: { high: number; medium: number; review: number; total: number; dismissed: number };
+    catalog: {
+      title: string;
+      updated: string | null;
+      count: number;
+      sections: string[];
+      source_url: string;
+      license: string;
+      attribution: string;
+    };
+    facts: Record<string, unknown>;
+    sections: { section: string; count: number }[];
+    opportunities: TaxBreakOpportunity[];
+    tier_labels: Record<TaxBreakOpportunity["tier"], string>;
+    treatment: string;
+  };
+  caveats: string[];
+  methodology: string;
+}
+
+export interface AdvisorReportResponse {
+  report_id: string | null;
+  narrative: string;
+  llm_available: boolean;
+  model_name: string;
+  deterministic_bundle: {
+    spending?: SavingsReview;
+    allocation?: AllocationPlan & { error?: string };
+    tax?: TaxBreakReview & { error?: string };
+  };
+}
+
+
+// ---- Copilot-style decision surfaces (P1–P7) ----
+
+export interface RuleTranslateResponse {
+  description: string;
+  pattern: string;
+  rationale: string;
+  confidence: number;
+  matches: number;
+  category_id: string | null;
+  category_name: string | null;
+  examples: { transaction_id: string; posted_date: string; payee: string | null; amount: number }[];
+}
+
+export interface BudgetTemplateItem {
+  category_id: string;
+  category_name: string;
+  amount: number;
+  basis: string;
+}
+
+export interface BudgetTemplate {
+  id: string;
+  name: string;
+  description: string;
+  total: number;
+  items: BudgetTemplateItem[];
+}
+
+export interface BudgetTemplateApplyResponse {
+  template_id: string;
+  created: Budget[];
+  skipped: { category_id: string; category_name: string; reason: string }[];
+}
+
+export interface BudgetSuggestion {
+  category_id: string;
+  category_name: string;
+  average_monthly: number;
+  suggested_amount: number;
+  months_considered: number;
+}
+
+export interface TriageAction {
+  id: string;
+  label: string;
+  kind: "navigate" | "dismiss" | "categorize" | "link_refund" | "apply_keep" | "apply_cancel";
+  route: string | null;
+  endpoint: string | null;
+  method: string | null;
+  payload: Record<string, unknown>;
+}
+
+export interface TriageSuggestion {
+  category_id: string | null;
+  category_name: string | null;
+  confidence: number;
+  reason: string;
+}
+
+export interface TriageItem {
+  key: string;
+  kind: string;
+  section: string;
+  severity: string;
+  title: string;
+  detail: string;
+  amount: number | null;
+  date: string | null;
+  route: string | null;
+  actions: TriageAction[];
+  suggestion: TriageSuggestion | null;
+  evidence: Record<string, unknown>;
+}
+
+export interface TriageSection {
+  id: string;
+  label: string;
+  description: string;
+  count: number;
+  items: TriageItem[];
+}
+
+export interface TriageInbox {
+  generated_at: string;
+  total: number;
+  dismissed_count: number;
+  sections: TriageSection[];
+}
+
+export interface PriceChange {
+  date: string;
+  transaction_id?: string;
+  previous_amount: number;
+  new_amount: number;
+  change_amount: number;
+  change_pct: number;
+  direction: "increase" | "decrease";
+}
+
+export interface Subscription {
+  rule_id: string;
+  name: string;
+  merchant_id: string | null;
+  category_id: string | null;
+  frequency: string;
+  expected_amount: number;
+  monthly_cost: number;
+  yearly_cost: number;
+  triage_status: "undecided" | "keep" | "cancel";
+  notes: string | null;
+  charge_count: number;
+  first_charge_date: string | null;
+  last_charge_date: string | null;
+  next_expected_date: string | null;
+  median_previous_amount: number | null;
+  price_increase: PriceChange | null;
+  price_changes: PriceChange[];
+  is_price_increase: boolean;
+  is_active: boolean;
+}
+
+export interface SubscriptionMetrics {
+  count: number;
+  monthly_total: number;
+  yearly_total: number;
+  marked_cancel_monthly: number;
+  marked_keep_count: number;
+  marked_cancel_count: number;
+  undecided_count: number;
+  price_increase_count: number;
+}
+
+export interface SubscriptionOverview {
+  as_of: string;
+  subscriptions: Subscription[];
+  metrics: SubscriptionMetrics;
 }

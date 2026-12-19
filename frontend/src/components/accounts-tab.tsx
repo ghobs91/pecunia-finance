@@ -19,6 +19,7 @@ const ACCOUNT_TYPES = [
   "brokerage",
   "retirement",
   "hsa",
+  "education_savings",
   "loan",
   "mortgage",
   "other_asset",
@@ -101,7 +102,7 @@ export function AccountsTab() {
   return (
     <SectionCard
       title="Accounts"
-      subtitle="Accounts are created automatically from connector syncs (types and institutions inferred). Fix a vague name or a wrong type/institution here — syncs never overwrite your corrections."
+      subtitle="Syncs add these automatically; your edits here are never overwritten."
     >
       {error && (
         <Alert variant="warning">

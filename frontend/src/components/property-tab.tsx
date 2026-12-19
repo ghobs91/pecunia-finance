@@ -133,7 +133,7 @@ export function PropertyTab() {
 
       <SectionCard
         title="RealtyAPI key"
-        subtitle="Market values come from RealtyAPI (realtyapi.io), which reads Zillow and Redfin. One key covers every portal; it is encrypted at rest and never shown again."
+        subtitle="One key covers Zillow and Redfin; stored encrypted, never shown again."
       >
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
@@ -192,7 +192,7 @@ export function PropertyTab() {
         {testRealty.error ? <p className="mt-2 text-xs text-negative">{String(testRealty.error)}</p> : null}
       </SectionCard>
 
-      <SectionCard title="Properties" subtitle="Equity = market value − the balance of the linked mortgage account.">
+      <SectionCard title="Properties" subtitle="Equity = market value − the linked mortgage balance.">
         {properties.isLoading ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
         ) : rows.length === 0 ? (

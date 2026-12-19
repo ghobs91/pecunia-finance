@@ -108,13 +108,11 @@ export function ConnectorsTab() {
       {error && <Alert variant="warning">{error}</Alert>}
 
       {institutionList.length === 0 && (
-        <SectionCard title="SimpleFIN" subtitle="Read-only bank/credit-card bridge (simplefin.org)">
+        <SectionCard title="SimpleFIN" subtitle="Read-only bank and card sync">
           <p className="text-sm text-muted-foreground">
-            Create an institution above (any name — "Example Community Bank"), then paste the setup token
-            from simplefin.org: a long base64 string, single-use. The server claims it immediately, keeps only
-            the resulting access URL encrypted at rest, and never returns it. Already claimed it in another
-            app? Paste that access URL instead (it contains <code>user:pass@</code>). On sync, accounts are
-            created automatically from the connector — no manual account entry.
+            Add an institution above, then paste its setup token from simplefin.org. Already claimed the
+            token in another app? Paste that access URL (it contains <code>user:pass@</code>) instead.
+            Accounts appear on the next sync.
           </p>
         </SectionCard>
       )}
@@ -162,8 +160,7 @@ export function ConnectorsTab() {
                       className="h-8 w-72"
                     />
                     <p className="text-xs text-muted-foreground">
-                      Name this after the bank it represents, or something neutral like “SimpleFIN”. Each bank
-                      the connector reports becomes its own institution on the accounts.
+                      Each bank the connector reports becomes its own institution.
                     </p>
                   </div>
                   <Button

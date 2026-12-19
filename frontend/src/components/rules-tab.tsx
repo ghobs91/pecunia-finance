@@ -10,7 +10,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { fmtMoney } from "@/lib/format";
-import type { Category, CategorizationRule, ManagedMerchant, RuleApplyResult, RulePreview } from "@/lib/types";
+import { Sparkles } from "lucide-react";
+import type { Category, CategorizationRule, ManagedMerchant, RuleApplyResult, RulePreview, RuleTranslateResponse } from "@/lib/types";
 
 const NONE = "__none__";
 
@@ -23,6 +24,11 @@ export function RulesTab() {
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<RulePreview | null>(null);
   const [applyResult, setApplyResult] = useState<RuleApplyResult | null>(null);
+  const [describeText, setDescribeText] = useState("");
+  const [translating, setTranslating] = useState(false);
+  const [translated, setTranslated] = useState<RuleTranslateResponse | null>(null);
+  const [translatedCategory, setTranslatedCategory] = useState<string>(NONE);
+  const [creatingTranslated, setCreatingTranslated] = useState(false);
 
   const categories = useQuery({ queryKey: ["categories"], queryFn: () => api.get<Category[]>("/categories") });
   const rules = useQuery({ queryKey: ["rules"], queryFn: () => api.get<CategorizationRule[]>("/rules") });
@@ -61,6 +67,55 @@ export function RulesTab() {
       invalidate("rules");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const translate = async () => {
+    setError(null);
+    setMessage(null);
+    setTranslated(null);
+    if (describeText.trim().length < 3) {
+      setError("Describe the rule in a few words (at least 3 characters).");
+      return;
+    }
+    setTranslating(true);
+    try {
+      const result = await api.post<RuleTranslateResponse>("/rules/translate", {
+        description: describeText.trim(),
+        category_id: categoryId === NONE ? null : categoryId,
+      });
+      setTranslated(result);
+      setTranslatedCategory(result.category_id ?? (categoryId === NONE ? NONE : categoryId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const confirmTranslated = async () => {
+    if (!translated) return;
+    setError(null);
+    setMessage(null);
+    if (translatedCategory === NONE) {
+      setError("Choose the category this rule should assign.");
+      return;
+    }
+    setCreatingTranslated(true);
+    try {
+      const rule = await api.post<CategorizationRule>("/rules", {
+        description_pattern: translated.pattern,
+        category_id: translatedCategory,
+        priority: Number.parseInt(priority, 10) || 100,
+      });
+      setMessage(`Rule '${rule.description_pattern}' created from your description. Apply it below to recategorize existing transactions.`);
+      setTranslated(null);
+      setDescribeText("");
+      invalidate("rules");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreatingTranslated(false);
     }
   };
 
@@ -111,8 +166,97 @@ export function RulesTab() {
     <>
       <SectionCard
         title="Categorization rules"
-        subtitle="Rules match the payee and imported description. Lower priority numbers win, and merchant defaults beat rules."
+        subtitle="Matches the payee or description. Lower numbers win; merchant defaults beat rules."
       >
+        <div className="rounded-lg border border-primary/20 bg-primary/[0.03] p-3">
+          <div className="mb-2 flex items-center gap-1.5 text-sm font-medium">
+            <Sparkles className="h-4 w-4 text-primary" aria-hidden />
+            Describe a rule in plain English
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Input
+              aria-label="Describe a categorization rule"
+              placeholder="e.g. anything from Whole Foods should be Groceries"
+              value={describeText}
+              maxLength={500}
+              className="min-w-56 flex-1"
+              onChange={(e) => setDescribeText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void translate();
+                }
+              }}
+            />
+            <Button variant="outline" onClick={() => void translate()} disabled={translating || describeText.trim().length < 3}>
+              {translating ? "Translating…" : "Translate to rule"}
+            </Button>
+          </div>
+          <p className="mt-1.5 text-2xs text-muted-foreground">
+            The model proposes a match pattern and explains it. Nothing is saved until you confirm.
+          </p>
+          {translated && (
+            <div className="mt-3 space-y-3 rounded-md border bg-background p-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <p className="text-xs text-muted-foreground">Proposed match pattern</p>
+                  <p className="font-mono text-sm font-medium">{translated.pattern}</p>
+                </div>
+                <Badge variant={translated.confidence >= 0.7 ? "positive" : translated.confidence >= 0.4 ? "warning" : "secondary"}>
+                  confidence {Math.round(translated.confidence * 100)}%
+                </Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">{translated.rationale}</p>
+              <p className="text-xs">
+                Currently matches <span className="font-medium">{translated.matches}</span> uncategorized transaction{translated.matches === 1 ? "" : "s"}.
+                {translated.examples.length > 0 && (
+                  <> Latest: {translated.examples.slice(0, 3).map((e) => e.payee ?? "—").join(", ")}</>
+                )}
+              </p>
+              {translated.examples.length > 0 && (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Payee</TableHead>
+                      <TableHead className="text-right">Amount</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {translated.examples.slice(0, 5).map((example) => (
+                      <TableRow key={example.transaction_id}>
+                        <TableCell className="text-xs">{example.posted_date}</TableCell>
+                        <TableCell className="text-xs">{example.payee ?? "—"}</TableCell>
+                        <TableCell data-money className="text-right text-xs tabular-nums">{fmtMoney(example.amount)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="min-w-48 flex-1 space-y-1">
+                  <Label className="text-xs">Category to assign</Label>
+                  <Select value={translatedCategory} onValueChange={setTranslatedCategory}>
+                    <SelectTrigger aria-label="Category for translated rule"><SelectValue placeholder="Choose category" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE}>Choose category</SelectItem>
+                      {usable.map((c) => (
+                        <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Button onClick={() => void confirmTranslated()} disabled={creatingTranslated || translatedCategory === NONE}>
+                  {creatingTranslated ? "Saving…" : "Confirm and create rule"}
+                </Button>
+                <Button variant="ghost" onClick={() => setTranslated(null)}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+
         <div className="grid items-end gap-2 sm:grid-cols-[1.4fr_1.2fr_6rem_auto_auto]">
           <div className="space-y-1">
             <Label htmlFor="rule-pattern">Match text</Label>
@@ -266,7 +410,6 @@ export function RulesTab() {
 
       <SectionCard
         title="Merchants"
-        subtitle="A merchant default category always beats a text rule."
       >
         {merchants.isLoading ? (
           <p className="text-sm text-muted-foreground">Loading merchants…</p>

@@ -1,6 +1,8 @@
 import {
   ArrowLeftRight,
+  Compass,
   Banknote,
+  Inbox,
   ChartPie,
   LayoutDashboard,
   LineChart,
@@ -44,6 +46,13 @@ export const NAV_GROUPS: NavGroup[] = [
         end: true,
         keywords: ["dashboard", "home", "summary", "net worth"],
       },
+      {
+        to: "/triage",
+        label: "Triage inbox",
+        short: "Triage",
+        icon: Inbox,
+        keywords: ["inbox", "decisions", "uncategorized", "refunds", "alerts"],
+      },
     ],
   },
   {
@@ -53,6 +62,12 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: "/net-worth", label: "Net worth", icon: TrendingUp, keywords: ["assets", "liabilities", "history"] },
       { to: "/cash-planning", label: "Cash planning", icon: Wallet, keywords: ["reserve", "runway", "emergency"] },
       { to: "/investments", label: "Investments", icon: LineChart, keywords: ["portfolio", "allocation", "drift"] },
+      {
+        to: "/advisor",
+        label: "AI advisor",
+        icon: Compass,
+        keywords: ["advisor", "savings", "optimal", "risk", "allocation", "llm"],
+      },
     ],
   },
   {

@@ -162,7 +162,7 @@ export function TransactionCalendar({
       </div>
 
       <p className="mt-2 text-2xs text-muted-foreground">
-        Darker days spent more. The small number is the day&rsquo;s transaction count — click a day to filter the table to it.
+        Darker days spent more; the small number is that day&rsquo;s count. Tap a day to filter.
       </p>
     </section>
   );

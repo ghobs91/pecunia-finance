@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
+import { CreditCard } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { Alert } from "@/components/ui/alert";
@@ -119,6 +121,15 @@ export function RecurringRules() {
 
   return (
     <div className="space-y-4">
+      <div className="flex justify-end">
+        <Link
+          to="/subscriptions"
+          className="inline-flex items-center gap-1 text-xs underline underline-offset-2 hover:text-foreground"
+        >
+          <CreditCard className="h-3.5 w-3.5" aria-hidden />
+          Review subscriptions, price changes and keep/cancel
+        </Link>
+      </div>
       {error && <Alert variant="warning">{error}</Alert>}
 
       <div>
@@ -222,8 +233,7 @@ export function RecurringRules() {
             </Button>
           </div>
           <p className="pt-2 text-xs text-muted-foreground">
-            Confirming records a rule only. It never creates transactions, and the month-end projection starts using it
-            immediately.
+            Confirming records a rule only; no transactions are created.
           </p>
         </div>
       )}

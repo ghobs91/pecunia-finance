@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, uploadCsv, type CsvParseResponse } from "@/lib/api";
+import { api, uploadCsv, type CsvParseResponse, type StatementSummary } from "@/lib/api";
 import { SectionCard } from "@/components/stat-card";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -36,8 +36,41 @@ const DATE_FORMATS = [
   { value: "mdy_compact", label: "MMDDYYYY" },
 ];
 
-export default function ImportsPage() {
-  const queryClient = useQueryClient();
+function StatementNotice({ statement }: { statement: StatementSummary }) {
+  const period =
+    statement.period_start && statement.period_end
+      ? `${fmtDate(statement.period_start)} → ${fmtDate(statement.period_end)}`
+      : "period not detected";
+  const issuer = statement.bank ? statement.bank.replace(/_/g, " ") : "unrecognised issuer";
+  return (
+    <SectionCard
+      title="Statement read"
+      subtitle={`${issuer}${
+        statement.account_last4 ? ` · account ending ${statement.account_last4}` : ""
+      } · ${period} · ${statement.pages} page${statement.pages === 1 ? "" : "s"}`}
+    >
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <Badge variant="secondary">{statement.row_count} transactions</Badge>
+        <Badge variant="secondary">charges {fmtMoney(Number(statement.total_charges))}</Badge>
+        <Badge variant="secondary">payments {fmtMoney(Number(statement.total_payments))}</Badge>
+        {statement.checks.map((check) => (
+          <Badge key={check.label} variant={check.ok ? "positive" : "warning"}>
+            {check.label}: {check.ok ? "reconciled" : `${fmtMoney(Number(check.printed))} on statement`}
+          </Badge>
+        ))}
+      </div>
+      {statement.warnings.length > 0 && (
+        <ul className="mt-3 space-y-1 text-xs text-muted-foreground">
+          {statement.warnings.map((warning) => (
+            <li key={warning}>• {warning}</li>
+          ))}
+        </ul>
+      )}
+    </SectionCard>
+  );
+}
+
+export default function ImportsPage() {  const queryClient = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
 
   const [step, setStep] = useState<"upload" | "map" | "preview" | "done">("upload");
@@ -97,7 +130,8 @@ export default function ImportsPage() {
 
   const commit = useMutation({
     mutationFn: (payload: {
-      rows: Record<string, string>[];
+      rows?: Record<string, string>[];
+      session_token?: string | null;
       config: Record<string, unknown>;
       file_name: string | null;
     }) => api.post<ImportBatchOut>("/imports/commit", payload),
@@ -178,12 +212,6 @@ export default function ImportsPage() {
       <PageHeader
         section="Activity"
         title="Import transactions"
-        description={
-          <>
-            Guided CSV import: upload → map columns → preview → commit. Imports are idempotent; duplicates are
-            detected and skipped.
-          </>
-        }
       />
 
       <div className="flex gap-2 text-sm">
@@ -197,6 +225,8 @@ export default function ImportsPage() {
       </div>
 
       {error && <Alert variant="warning">{error}</Alert>}
+
+      {parsed?.statement && <StatementNotice statement={parsed.statement} />}
 
       {missingMonths.length > 0 && (
         <Alert variant="warning">
@@ -215,20 +245,20 @@ export default function ImportsPage() {
       {step === "upload" && (
         <div className="grid gap-4 lg:grid-cols-2">
           <SectionCard
-            title="Upload a CSV"
-            subtitle="Banks and credit cards export CSV via their web portals. Max 25 MB."
+            title="Upload a CSV or a statement PDF"
+            subtitle="CSV exports or a statement PDF. Max 25 MB."
           >
             <input
               ref={fileInput}
               type="file"
-              accept=".csv,.txt"
+              accept=".csv,.txt,.pdf"
               className="hidden"
               onChange={(e) => e.target.files?.[0] && void onFile(e.target.files[0])}
             />
-            <Button onClick={() => fileInput.current?.click()}>Choose CSV file</Button>
+            <Button onClick={() => fileInput.current?.click()}>Choose file</Button>
             <p className="mt-3 text-xs text-muted-foreground">
-              Supported: one signed Amount column, or separate Debit and Credit columns. Dates auto-detected
-              or explicitly configured. A mapping preview is shown before anything is written.
+              CSV needs a signed Amount column, or Debit and Credit pair. PDF rows are checked against the
+              statement's own totals before you commit.
             </p>
           </SectionCard>
           <SectionCard title="Or start from an example">
@@ -261,7 +291,9 @@ export default function ImportsPage() {
       {step === "map" && parsed && (
         <SectionCard
           title="Map columns"
-          subtitle={`${parsed.file_name} · ${parsed.total_rows} data rows · delimiter "${parsed.delimiter}"`}
+          subtitle={`${parsed.file_name} · ${parsed.total_rows} data rows · ${
+          parsed.format === "statement" ? "read from PDF" : `delimiter "${parsed.delimiter}"`
+        }`}
         >
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="space-y-3">
@@ -377,13 +409,26 @@ export default function ImportsPage() {
       {step === "preview" && preview && parsed && (
         <SectionCard
           title="Preview"
-          subtitle={`${preview.new_count} new · ${preview.duplicate_count} duplicates · ${preview.error_count} errors`}
+          subtitle={`${preview.new_count} new · ${preview.duplicate_count} duplicates · ${preview.probable_count ?? 0} probable · ${preview.error_count} errors`}
         >
           <div className="mb-3 flex gap-2">
             <Badge variant="positive">{preview.new_count} new</Badge>
-            <Badge variant="warning">{preview.duplicate_count} duplicates (will be skipped)</Badge>
+            <Badge variant="warning">
+              {preview.duplicate_count - (preview.probable_count ?? 0)} duplicates (will be skipped)
+            </Badge>
+            {(preview.probable_count ?? 0) > 0 && (
+              <Badge variant="warning">
+                {preview.probable_count} probable (matched on amount, date and text — skipped)
+              </Badge>
+            )}
             <Badge variant="negative">{preview.error_count} errors (will be skipped)</Badge>
           </div>
+          {parsed.truncated && (
+            <Alert variant="warning">
+              This file has {parsed.total_rows.toLocaleString()} rows; the table below previews the
+              first {parsed.rows.length}. The import covers every row in the file.
+            </Alert>
+          )}
           {errorReasons.length > 0 && (
             <Alert variant="warning">
               {errorReasons.length === 1
@@ -421,14 +466,14 @@ export default function ImportsPage() {
                 ) : (
                   <TableRow
                     key={r.row_number}
-                    className={r.status === "duplicate" ? "opacity-60" : undefined}
+                    className={
+                      r.status === "duplicate" || r.status === "probable" ? "opacity-60" : undefined
+                    }
                   >
                     <TableCell>{r.row_number}</TableCell>
                     <TableCell>
                       <Badge
-                        variant={
-                          r.status === "new" ? "positive" : r.status === "duplicate" ? "warning" : "negative"
-                        }
+                        variant={r.status === "new" ? "positive" : "warning"}
                       >
                         {r.status}
                       </Badge>
@@ -460,10 +505,22 @@ export default function ImportsPage() {
               Back
             </Button>
             <Button
-              disabled={preview.new_count === 0 || commit.isPending}
-              onClick={() => commit.mutate({ rows, config: config(), file_name: parsed.file_name })}
+              disabled={
+                (parsed.session_token ? parsed.total_rows === 0 : preview.new_count === 0) ||
+                commit.isPending
+              }
+              onClick={() =>
+                commit.mutate({
+                  session_token: parsed.session_token ?? null,
+                  rows: parsed.session_token ? undefined : rows,
+                  config: config(),
+                  file_name: parsed.file_name,
+                })
+              }
             >
-              {commit.isPending ? "Importing…" : `Import ${preview.new_count} new transactions`}
+              {commit.isPending
+                ? "Importing…"
+                : `Import ${parsed.session_token ? parsed.total_rows : preview.new_count} transactions`}
             </Button>
           </div>
         </SectionCard>
@@ -492,7 +549,7 @@ export default function ImportsPage() {
       {(batches.data ?? []).length > 0 && (
         <SectionCard
           title="Recent import batches"
-          subtitle="Raw rows are retained for audit; rollback removes the imported transactions."
+          subtitle="Rollback removes the imported transactions."
         >
           <Table>
             <TableHeader>

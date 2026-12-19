@@ -43,8 +43,7 @@ export function QuickCategorize() {
             <Tag className="h-4 w-4" /> Categorize uncategorized
           </DialogTitle>
           <DialogDescription>
-            Assign a category and the row disappears from the queue. Nothing is saved to the transaction beyond the
-            category.
+            Pick a category and the row leaves the queue; only the category is written.
           </DialogDescription>
         </DialogHeader>
         {open && <QuickCategorizeBody onDone={() => setOpen(false)} />}
@@ -169,7 +168,6 @@ function QuickCategorizeBody({ onDone }: { onDone: () => void }) {
         ))}
       </ul>
       <p className="text-2xs text-muted-foreground">
-        Showing the 25 most recent.{" "}
         <Link
           to="/transactions?uncategorized=true"
           onClick={onDone}

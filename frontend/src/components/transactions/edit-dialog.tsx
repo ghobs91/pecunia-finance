@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
+import { ChevronLeft, ChevronRight, Link2, MessageCircle } from "lucide-react";
+import { askAbout } from "@/lib/ask";
 import { api } from "@/lib/api";
-import { fmtMoney } from "@/lib/format";
+import { fmtDate, fmtMoney } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -25,12 +28,21 @@ export function EditTransactionDialog({
   categories,
   onClose,
   onSaved,
+  onPrevious,
+  onNext,
+  hasPrevious = false,
+  hasNext = false,
 }: {
   transaction: Transaction | null;
   categories: Category[];
   onClose: () => void;
   onSaved: () => void;
+  onPrevious?: () => void;
+  onNext?: () => void;
+  hasPrevious?: boolean;
+  hasNext?: boolean;
 }) {
+  const navigate = useNavigate();
   const [category, setCategory] = useState<string>(UNCATEGORIZED);
   const [splitMode, setSplitMode] = useState(false);
   const [drafts, setDrafts] = useState<SplitDraft[]>([]);
@@ -108,14 +120,64 @@ export function EditTransactionDialog({
 
   return (
     <Dialog open={!!transaction} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="left-auto right-0 top-0 h-[100dvh] max-h-[100dvh] w-full max-w-md translate-x-0 translate-y-0 rounded-none border-y-0 border-r-0 p-5 sm:p-6">
         <DialogHeader>
-          <DialogTitle>Edit transaction</DialogTitle>
-          <DialogDescription>
-            {transaction.payee ?? transaction.original_description ?? "Transaction"} ·{" "}
-            <span data-money>{fmtMoney(transaction.amount)}</span>
-          </DialogDescription>
+          <div className="flex items-center justify-between gap-2 pe-8">
+            <div className="min-w-0">
+              <DialogTitle>Transaction details</DialogTitle>
+              <DialogDescription>
+                {transaction.payee ?? transaction.original_description ?? "Transaction"} ·{" "}
+                <span data-money>{fmtMoney(transaction.amount)}</span>
+              </DialogDescription>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                variant="outline"
+                size="icon"
+                className="h-8 w-8"
+                aria-label="Previous transaction"
+                disabled={!hasPrevious}
+                onClick={onPrevious}
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
+                className="h-8 w-8"
+                aria-label="Next transaction"
+                disabled={!hasNext}
+                onClick={onNext}
+              >
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            </div>
+          </div>
         </DialogHeader>
+
+        <div className="rounded-md border bg-muted/30 p-3 text-xs">
+          <p className="text-muted-foreground">
+            {fmtDate(transaction.posted_date)} · {transaction.status} · {transaction.currency}
+          </p>
+          {transaction.original_description && (
+            <p className="mt-1 break-words text-muted-foreground">
+              Statement: <span className="text-foreground">{transaction.original_description}</span>
+            </p>
+          )}
+          {transaction.refund_of_id && (
+            <p className="mt-2 flex items-start gap-1.5 text-positive">
+              <Link2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+              <span>
+                Linked refund of{" "}
+                <span className="font-medium">
+                  {transaction.refund_of_payee ?? "an earlier purchase"}
+                </span>
+                {transaction.refund_of_date ? ` on ${fmtDate(transaction.refund_of_date)}` : ""}
+                {transaction.refund_of_amount != null ? ` for ${fmtMoney(transaction.refund_of_amount)}` : ""}.
+              </span>
+            </p>
+          )}
+        </div>
 
         <div className="flex gap-2" role="group" aria-label="Category mode">
           <Button variant={splitMode ? "outline" : "default"} size="sm" onClick={() => setSplitMode(false)}>
@@ -224,7 +286,37 @@ export function EditTransactionDialog({
           </div>
         )}
 
+        {transaction.refund_of_id && (
+          <p className="text-xs text-muted-foreground">
+            Linked refund of {transaction.refund_of_payee ?? "an earlier charge"}
+            {transaction.refund_of_amount != null ? ` (${fmtMoney(transaction.refund_of_amount)})` : ""}
+            {transaction.refund_of_date ? ` on ${transaction.refund_of_date}` : ""}.
+          </p>
+        )}
+
         <DialogFooter>
+          <Button
+            variant="ghost"
+            onClick={() =>
+              askAbout(navigate, {
+                type: "transaction",
+                id: transaction.id,
+                title: transaction.merchant_name ?? transaction.payee ?? "Transaction",
+                prompt: `Explain this transaction: ${fmtMoney(transaction.amount)} on ${transaction.posted_date}. Is it unusual, and how should I handle or categorize it?`,
+                facts: {
+                  amount: transaction.amount,
+                  posted_date: transaction.posted_date,
+                  payee: transaction.payee,
+                  merchant_name: transaction.merchant_name,
+                  category_name: transaction.category_name,
+                  refund_of_id: transaction.refund_of_id,
+                },
+              })
+            }
+          >
+            <MessageCircle className="me-1 h-3.5 w-3.5" aria-hidden />
+            Ask about this
+          </Button>
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>

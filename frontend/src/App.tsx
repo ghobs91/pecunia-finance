@@ -9,10 +9,13 @@ import SpendingPage from "@/pages/spending";
 import NetWorthPage from "@/pages/networth";
 import CashPlanningPage from "@/pages/cash";
 import InvestmentsPage from "@/pages/investments";
+import AdvisorPage from "@/pages/advisor";
 import TransactionsPage from "@/pages/transactions";
 import ImportsPage from "@/pages/imports";
 import AssistantPage from "@/pages/assistant";
 import SettingsPage from "@/pages/settings";
+import TriagePage from "@/pages/triage";
+import SubscriptionsPage from "@/pages/subscriptions";
 
 function Protected({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -64,6 +67,22 @@ export default function App() {
         />
         <Route path="/overview" element={<RedirectKeepingRange to="/" />} />
         <Route
+          path="/triage"
+          element={
+            <Protected>
+              <TriagePage />
+            </Protected>
+          }
+        />
+        <Route
+          path="/subscriptions"
+          element={
+            <Protected>
+              <SubscriptionsPage />
+            </Protected>
+          }
+        />
+        <Route
           path="/spending"
           element={
             <Protected>
@@ -84,6 +103,14 @@ export default function App() {
           element={
             <Protected>
               <CashPlanningPage />
+            </Protected>
+          }
+        />
+        <Route
+          path="/advisor"
+          element={
+            <Protected>
+              <AdvisorPage />
             </Protected>
           }
         />

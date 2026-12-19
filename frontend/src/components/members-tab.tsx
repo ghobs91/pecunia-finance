@@ -200,7 +200,7 @@ export function MembersTab() {
       {isOwner && (
         <SectionCard
           title="Add a member"
-          subtitle="Set a temporary password and share it with them directly — this install sends no email."
+          subtitle="Share the temporary password yourself — no email is sent."
         >
           <form
             className="grid items-end gap-2 sm:grid-cols-[1.1fr_1.1fr_1fr_9rem_auto]"

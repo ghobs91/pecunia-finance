@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowUpRight, Keyboard, Receipt } from "lucide-react";
+import { ArrowUpRight, Keyboard, MessageCircle, Receipt } from "lucide-react";
+import { askAbout } from "@/lib/ask";
 import { api } from "@/lib/api";
 import { fmtDate, fmtMoney } from "@/lib/format";
 import { useHotkey, isMac } from "@/lib/hotkeys";
@@ -55,6 +56,7 @@ const loadColumns = (): Set<ColumnKey> => {
 
 export default function TransactionsPage() {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const filters = useMemo(() => parseTxnFilters(params), [params]);
 
@@ -212,6 +214,7 @@ export default function TransactionsPage() {
 
   // Keyboard: works on the ledger only, and never steals keys from form fields.
   const cursorRow = rows[cursor];
+  const editingIndex = editing ? rows.findIndex((row) => row.id === editing.id) : -1;
   // preventDefault matters: without it the keystroke that focuses the box is
   // also typed into it, so "/" would seed the search with a slash.
   useHotkey({ key: "/" }, (event) => {
@@ -241,7 +244,14 @@ export default function TransactionsPage() {
         title="Transactions"
         description={`${rows.length} rows · ${accountName(filters.account) === "—" ? "all accounts" : accountName(filters.account)} · ${fmtDate(filters.start)} → ${fmtDate(filters.end)}`}
         actions={
-          <Button variant="outline" size="sm" onClick={() => setShortcutsOpen(true)}>
+          // A phone has no hardware keyboard; this row was pure clutter there.
+          <Button
+            variant="outline"
+            size="sm"
+            className="hidden sm:inline-flex"
+            onClick={() => setShortcutsOpen(true)}
+            aria-label="Keyboard shortcuts"
+          >
             <Keyboard className="me-1.5 h-3.5 w-3.5" />
             Shortcuts
           </Button>
@@ -446,6 +456,11 @@ export default function TransactionsPage() {
                             recurring
                           </Badge>
                         )}
+                        {row.refund_of_id && (
+                          <Badge variant="secondary" className="ms-1">
+                            refund of {row.refund_of_payee ?? "charge"}
+                          </Badge>
+                        )}
                       </TableCell>
                     )}
                     {showColumn("description") && (
@@ -487,16 +502,46 @@ export default function TransactionsPage() {
                       {fmtMoney(row.amount)}
                     </TableCell>
                     <TableCell onClick={(event) => event.stopPropagation()}>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 px-2 text-2xs opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 data-[state=cursor]:opacity-100"
-                        data-state={cursor === index ? "cursor" : undefined}
-                        onClick={() => setEditing(row)}
-                      >
-                        Edit
-                        <ArrowUpRight className="ms-0.5 h-3 w-3" />
-                      </Button>
+                      <div className="flex justify-end">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-2xs opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 data-[state=cursor]:opacity-100"
+                          data-state={cursor === index ? "cursor" : undefined}
+                          aria-label={`Ask about ${row.merchant_name ?? row.payee ?? "transaction"}`}
+                          onClick={() =>
+                            askAbout(navigate, {
+                              type: "transaction",
+                              id: row.id,
+                              title: row.merchant_name ?? row.payee ?? row.original_description ?? "Transaction",
+                              prompt: `Explain this transaction: ${fmtMoney(row.amount)} on ${fmtDate(row.posted_date)}${row.category_name ? ` categorized as ${row.category_name}` : " (uncategorized)"}. Is it unusual, and how should I categorize or handle it?`,
+                              facts: {
+                                posted_date: row.posted_date,
+                                amount: row.amount,
+                                payee: row.payee,
+                                merchant_name: row.merchant_name,
+                                description: row.original_description,
+                                category_name: row.category_name,
+                                is_recurring: row.is_recurring,
+                                is_transfer: row.is_transfer,
+                                refund_of_id: row.refund_of_id,
+                              },
+                            })
+                          }
+                        >
+                          <MessageCircle className="h-3 w-3" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-2xs opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 data-[state=cursor]:opacity-100"
+                          data-state={cursor === index ? "cursor" : undefined}
+                          onClick={() => setEditing(row)}
+                        >
+                          Edit
+                          <ArrowUpRight className="ms-0.5 h-3 w-3" />
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -509,8 +554,11 @@ export default function TransactionsPage() {
             <a href="/imports" className="underline underline-offset-2 hover:text-foreground">
               import a statement
             </a>{" "}
-            to add more · press{" "}
-            <kbd className="kbd">?</kbd> for shortcuts
+            to add more
+            <span className="hidden sm:inline">
+              {" "}
+              · press <kbd className="kbd">?</kbd> for shortcuts
+            </span>
           </p>
         </>
       )}
@@ -523,6 +571,14 @@ export default function TransactionsPage() {
           setEditing(null);
           invalidate("transactions", "spending", "overview", "networth");
         }}
+        onPrevious={() => {
+          if (editingIndex > 0) setEditing(rows[editingIndex - 1]);
+        }}
+        onNext={() => {
+          if (editingIndex >= 0 && editingIndex < rows.length - 1) setEditing(rows[editingIndex + 1]);
+        }}
+        hasPrevious={editingIndex > 0}
+        hasNext={editingIndex >= 0 && editingIndex < rows.length - 1}
       />
 
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />

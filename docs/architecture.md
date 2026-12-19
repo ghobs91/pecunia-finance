@@ -65,6 +65,7 @@ class ProviderProtocol(Protocol):
 | Connector | Status | Where it lives | Notes |
 |---|---|---|---|
 | CSV | ✅ implemented | `app/imports/csv_import.py` | UI-driven wizard |
+| Statement PDF | ✅ implemented | `app/imports/pdf_import.py` | Text-layer PDF statements (e.g. Chase cards); the statement's printed section totals verify the parsed rows |
 | SimpleFIN | ✅ implemented | `app/imports/simplefin_provider.py` | Read-only bridge; setup token claimed once, access URL encrypted at rest; HTTP Basic auth; hourly sync job |
 | Plaid | planned | `app/imports/plaid_provider.py` | Item tokens encrypted at rest; sync via `jobs` |
 | OFX/QFX | planned | `app/imports/ofx_provider.py` | `ofxparse`-style parser producing RawTransaction |
@@ -341,12 +342,13 @@ dependency.
 - **Scope:** the model server is per *installation*, not per household (it is a process on the
   host), so the endpoints are global while writes are owner-only and reads are open to any member —
   the assistant page shows which model is answering.
-- **Tool gateway:** 16 read-only tools (`get_household_overview`, `get_cash_flow_summary`,
+- **Tool gateway:** 19 read-only tools (`get_household_overview`, `get_cash_flow_summary`,
   `get_spending_by_category`, `get_spending_by_merchant`, `get_category_changes`,
   `get_top_transactions`, `get_recurring_expenses`, `get_cash_reserve_status`,
   `get_cash_allocation_summary`, `get_net_worth_history`, `get_asset_allocation`,
   `get_allocation_drift`, `get_budget_status`, `get_investment_performance`,
-  `get_financial_goals`, `get_data_quality_status`). Each wraps an
+  `get_financial_goals`, `get_data_quality_status`, `get_household_profile`,
+  `get_savings_opportunities`, `get_allocation_plan`). Each wraps an
   analytics function and returns the compact envelope (calculation name, period, metrics,
   caveats, methodology, account names).
 - **Hard restrictions:** no DB credentials, no shell, no arbitrary SQL, no arbitrary HTTP.
@@ -359,6 +361,14 @@ dependency.
   (`generate_financial_brief`) bundles the deterministic overview and asks the model only to
   narrate it; the bundle is persisted with the report (`analysis_report.cited_data`) so the
   numbers remain verifiable after the fact.
+- **Advisor reports:** `generate_advisor_report` (API `POST /api/advisor/report`) bundles
+  `identify_savings_opportunities` and/or `build_allocation_plan` and asks the model to
+  narrate them under fixed headings ("what the ledger shows", "what the data supports",
+  "what this does not tell us", "options, not instructions", "questions to confirm"). The
+  model never computes a number and never sees a write tool. Thinking-model servers get
+  `chat_template_kwargs.enable_thinking=false` (env `LLM_ENABLE_THINKING`) because a Qwen3
+  model otherwise burns the whole `max_tokens` budget on hidden reasoning and returns an
+  empty answer.
 - **Failure behavior:** Ollama unreachable → chat replies with setup instructions; dashboards
   are unaffected; the brief falls back to a placeholder with the deterministic bundle intact.
 
@@ -371,6 +381,41 @@ follows the `ALLOW_OPEN_REGISTRATION` setting: when enabled (default), anonymous
 create their own household (owner role); when disabled, membership is invite-only.
 Structured JSON logs (structlog) redact sensitive keys. LAN/VPN-only deployment; no cloud
 calls anywhere in the stack.
+
+## 6. Delivery: installable PWA, offline reads
+
+**Files:** `frontend/public/sw.js`, `frontend/public/manifest.webmanifest`,
+`frontend/src/lib/pwa.ts`, `frontend/src/components/{pwa-status,install-prompt,pwa-tab}.tsx`,
+`frontend/scripts/pwa-verify.mjs`, `docker/nginx.conf`.
+
+The client is a standalone-installable PWA with a hand-written service worker — no Workbox, so
+the caching rules are readable in one file and none of them can silently change on a dependency
+bump. Build-time precache list comes from a Vite `closeBundle` plugin
+(`frontend/vite.config.ts`) that stamps a build id into `public/sw.js`.
+
+| Layer | Cache | Strategy |
+|---|---|---|
+| Navigation | `pecunia-shell-<build>` | network first (4 s), fall back to cached `/index.html`, then `offline.html` |
+| `/assets/*`, icons, fonts | `pecunia-static-v1` | cache first; hashed names are served directly |
+| `GET /api/*` | `pecunia-api-v1` | network first (9 s); last 80 responses replayed with `X-Pecunia-Offline: 1` |
+| exports, imports, connectors, LLM, auth | — | never cached |
+
+Two consequences worth stating explicitly:
+
+- **Writes are never queued.** Offline mutations fail fast; the UI shows the offline banner, so a
+  figure on screen is either fresh or explicitly marked as stored-on-device. There is no
+  background-sync illusion of a saved transaction.
+- **The frontend runs queries with TanStack `networkMode: "always"`** (`frontend/src/main.tsx`).
+  The default `"online"` mode pauses fetches whenever `navigator.onLine` is false, which would
+  leave the replayed cache untouched and the pages stuck on skeletons. Mutations use `"always"`
+  for the same reason — they must reject immediately, not park until reconnect.
+
+Freshness boundaries: cache purges on sign-out and on the Settings → App "Clear offline data"
+button (shared devices carry cached API JSON otherwise); connector credentials and exports never
+enter a cache. A new build renames the shell cache, and the open tab gets a "new version" toast
+rather than running a mix of old and new chunks. Browser installability (manifest + icons +
+screenshots + `start_url` in `scope`) is asserted by `npm run verify:pwa` through Chrome's own
+`Page.getInstallabilityErrors`, not by inspecting the manifest by eye.
 
 ## Data model (canonical tables)
 
@@ -394,13 +439,20 @@ backend/app/
   models/       SQLAlchemy 2.x models
   schemas/      Pydantic request/response models
   security/     auth, sessions, CSRF, rate limiting, encryption
-  tests/        pytest suite (auth, imports, analytics, seed, LLM tools)
+  tests/        pytest suite (auth, imports, analytics, seed, LLM tools, advisor)
+  market/       committed 1928-2025 return history + frontier/bootstrap math
+  data/         market_history.json (Damodaran snapshot, refreshed by script)
 frontend/src/
   pages/        Overview, Spending, Net worth, Cash planning, Investments,
-                Transactions, Import wizard, AI Assistant, Settings, Login
-  components/   app shell, date-range picker, charts, shadcn-style UI kit
-  lib/          typed API client (CSRF-aware), date presets, formatting, Zod validation
-docker/         backend.Dockerfile, frontend.Dockerfile, nginx.conf
+                AI advisor, Transactions, Import wizard, AI Assistant, Settings, Login
+  components/   app shell, date-range picker, charts, shadcn-style UI kit,
+                offline banner, update toast, install prompt, Settings -> App tab
+  lib/          typed API client (CSRF-aware), date presets, formatting, Zod
+                validation, PWA runtime (registration, install, offline stats)
+frontend/public/  manifest.webmanifest, sw.js, offline.html, icons/, screenshots/
+frontend/scripts/ pwa-verify.mjs - headless-Chrome installability + offline proof
+docker/         backend.Dockerfile, frontend.Dockerfile, nginx.conf,
+                pecunia-headers.conf
 docs/           this document
 ```
 

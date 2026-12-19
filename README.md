@@ -160,7 +160,7 @@ Then point the settings page (or `OLLAMA_URL=http://host.docker.internal:11434` 
 at it. If the server is unreachable the app degrades gracefully: deterministic dashboards keep
 working, and the chat says what to fix.
 
-## CSV import
+## CSV and statement-PDF import
 
 **Import → Import** in the UI walks through: upload → column mapping → preview → commit.
 
@@ -173,6 +173,19 @@ working, and the chat says what to fix.
 - Column mappings can be **saved per institution/account** and reused
 - Download the example CSV from the import page or `/api/imports/example.csv`
 - Every import batch is retained for audit and can be **rolled back** (removes its transactions)
+
+Some issuers (Chase credit cards among them) only offer monthly **statement PDFs**. Upload one
+and the same wizard applies:
+
+- The activity table is read from the PDF's text layer (scanned statements are rejected with an
+  explanation rather than importing nothing)
+- Section headings decide meaning: *Payments and Other Credits* becomes money onto the card,
+  *Purchases* / *Balance Transfers* / *Cash Advances* / *Fees* / *Interest* become charges
+- `MM/DD` rows get their year from the statement period, so a merged multi-month PDF works
+- Each section's printed total (`Total purchases`, `Total payments and credits`, …) is compared
+  with the parsed rows and any mismatch is flagged before you commit
+- The result is a three-column table, so preview, dedupe, idempotency and rollback behave exactly
+  as they do for CSVs
 
 ## Budgets: ceilings, not aspirations
 
@@ -246,6 +259,38 @@ holdings do not already explain.
   without forgetting it.
 - Only confirmed, active rules with an expected amount reach the month-end projection, so the
   forecast never invents a subscription you did not accept.
+
+## AI advisor: spending to free up, and how to split the rest
+
+**Plan → AI advisor** answers two questions with the same pipeline: deterministic analytics
+compute every number, and the local model only writes the prose.
+
+1. **Spending review.** Over the last 12 complete months it finds recurring charges that are
+   discretionary, subscriptions that overlap in one category, categories growing year over
+   year, fee-like transactions, and high purchase frequency. Each row states the evidence
+   (period totals, charge count, last date) and a scenario, never an instruction. The
+   **conservative** total counts one action per category; the **upper bound** counts every
+   row separately, so the two numbers cannot silently double count.
+2. **Allocation plan.** A short profile (year of birth, retirement age, risk tolerance,
+   dependents, optional income/essential-spend overrides) sets a volatility budget. The plan
+   then (a) sizes checking to one month of essential bills and savings to your emergency
+   months, (b) picks the highest real return at or below that volatility from a 1928–2025
+   annual series, (c) funds the emergency gap, then dated goals by deadline, then investing,
+   and (d) projects the result in today's dollars with a 5-year block bootstrap next to an
+   all-cash comparison.
+
+- **Where the history comes from.** `backend/app/data/market_history.json` is a committed
+  snapshot of Aswath Damodaran's annual S&P 500, small-cap, T-bill, 10-year Treasury and Baa
+  corporate returns plus CPI (1928–2025). `backend/scripts/refresh_market_history.py`
+  regenerates it from the published workbook; nothing is downloaded at runtime. Real estate
+  and gold are shown in the history but **excluded from the optimizer** because those source
+  series are price-only (no rent or cash flow), which would manufacture a low-risk "free
+  lunch".
+- **What it will not do.** It does not name funds, tickers, or brokers, does not place trades,
+  and does not predict returns. The target is by account type (checking, high-yield savings,
+  a taxable S&P 500 index, retirement), not a stock/bond mix. The historical US-only, pre-tax
+  stock/bond model still feeds the projection range, and the output says so. Every report is
+  stored (`analysis_report.report_type = "advisor"`) with the exact bundle that produced it.
 
 ## Alerts: what crossed a threshold
 
@@ -334,6 +379,55 @@ make test-frontend     # vitest
 make lint              # ruff + eslint
 ```
 
+## Install it, then use it offline
+
+Pecunia ships as a real PWA: install it from the browser and it opens standalone (no URL bar),
+keeps the shell and your last-read figures on the device, and survives a dropped connection.
+
+**Install:** open Pecunia over HTTPS (or `localhost`) → Chrome/Edge: install button in the
+address bar, or Settings → **App** → *Install*; iOS Safari: Share → *Add to Home Screen*;
+Android: "Add to Home screen" from the ⋮ menu. Pecunia also shows its own install card after
+~20 seconds of use, and remembers a dismissal for 30 days.
+
+**Offline policy** (`frontend/public/sw.js`, no Workbox):
+
+| Request | Behaviour offline |
+|---|---|
+| App shell, `index.html`, JS/CSS, icons | Precache from the build, cache-first |
+| Any in-app route (`/transactions`, `/investments`, …) | Cached shell; the route boots and rehydrates |
+| `GET /api/...` (dashboard, budgets, analytics, alerts, …) | Last successful response is replayed, marked `X-Pecunia-Offline: 1` |
+| Writes (`POST`/`PATCH`/`DELETE`) | Fail fast — nothing is queued, so figures never claim to be saved |
+| Export/import/LLM/auth endpoints | Never cached |
+| Anything never visited while online | The offline page, not a blank screen |
+
+A banner and the App tab tell you when you are reading stored figures; coming back online
+refreshes every query. Pulling down from the top of any page on a phone does the same on demand —
+it invalidates the mounted queries and asks the worker for a new build, without reloading the app
+(so scroll position, filters and an open drawer survive). It never arms while the page is scrolled,
+inside a chart you are dragging, or on a desktop pointer. Only non-sensitive, already-rendered JSON is stored client-side, and both
+the Auth sign-out and the "Clear offline data" button in Settings → App purge it (useful on a
+shared laptop).
+
+**Verify the whole thing for real** (headless Chrome over CDP, ~15 s, no extra dependencies):
+
+```bash
+cd frontend && npm run verify:pwa
+```
+
+It builds, serves the built app, then asserts: service worker activates and controls the page,
+the shell is precached, Chrome reports the app installable with a valid manifest, a route you
+never opened still boots offline, cached figures survive a hard network cut, an uncached API call
+fails instead of inventing data, the banner clears on reconnect, a touch drag arms pull-to-refresh
+and a release refetches (and a scrolled page or a desktop pointer does not), and the layout has no
+horizontal overflow at 360/390/430/720 px on the dashboard or at 390 px on every other page. It also regenerates `public/screenshots/*.png` for the manifest's
+install dialog — re-run it after UI changes so the store-style screenshots stay current.
+
+Notes: service workers need a secure context — `localhost` counts, a LAN IP over plain HTTP does
+not. `docker/nginx.conf` serves `/sw.js` with `Cache-Control: no-cache` and
+`Service-Worker-Allowed: /`, and `.webmanifest` with `application/manifest+json`, which the
+installability check depends on. New builds rename the shell cache, so an open tab is prompted to
+reload instead of running half-old code.
+
 ## Production-oriented deployment notes
 
 - The only port you need on the LAN/VPN is **8080** (nginx). The backend (8000) and Postgres
@@ -361,13 +455,27 @@ make lint              # ruff + eslint
 passphrase-encrypted `.pecunia-enc` blob (PBKDF2 + Fernet). Connector secrets are exported as
 opaque encrypted blobs, never in plaintext.
 
-**Database dump:**
+**Automated database backups.** A dedicated `backup` container takes a verified `pg_dump` every
+night at `BACKUP_AT` (UTC, default 03:15) and writes it to `./backups/` on the host, so dumps
+survive `docker compose down -v` and a wiped volume. Each dump is verified with
+`pg_restore --list`, checksummed, and kept for `BACKUP_KEEP_DAYS` days (default 14).
 
 ```bash
-make backup            # → backups/pecunia-<date>.sql.gz
-# restore:
-gunzip -c backups/pecunia-<file>.sql.gz | docker exec -i pecunia-db-1 psql -U pecunia pecunia
+make backup           # dump now
+make backup-status    # last successful dump
+make backup-verify    # restore the newest dump 3 ways (fresh / wiped / over existing)
+make restore FILE=backups/pecunia-<date>.dump
 ```
+
+`make backup-verify` never touches the live database: it restores into a scratch database,
+destroys it, restores again, and compares a canonical fingerprint of every table. Run it after
+any upgrade and whenever you want proof that the dumps are not decorative.
+
+The database alone is not a complete backup: `ENCRYPTION_KEY` (connector credentials) and
+`SECRET_KEY` (sessions) live in `.env`, not in Postgres. Back them up encrypted with
+`make backup-config` and keep the passphrase in a password manager.
+
+Full design, offsite copies, and the disaster-recovery runbook: **[docs/backup.md](docs/backup.md)**.
 
 ## Security model & limitations
 

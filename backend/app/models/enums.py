@@ -14,6 +14,7 @@ class AccountType(str, enum.Enum):
     savings = "savings"
     money_market = "money_market"
     certificate_of_deposit = "certificate_of_deposit"
+    education_savings = "education_savings"
     credit_card = "credit_card"
     brokerage = "brokerage"
     retirement = "retirement"
@@ -39,7 +40,14 @@ CASH_ACCOUNT_TYPES = frozenset(
     }
 )
 
-INVESTMENT_ACCOUNT_TYPES = frozenset({AccountType.brokerage, AccountType.retirement, AccountType.hsa})
+INVESTMENT_ACCOUNT_TYPES = frozenset(
+    {
+        AccountType.brokerage,
+        AccountType.retirement,
+        AccountType.hsa,
+        AccountType.education_savings,
+    }
+)
 
 
 class CategoryKind(str, enum.Enum):

@@ -9,7 +9,14 @@ from app.models.investments import (
     InvestmentTransaction,
 )
 from app.models.llm import AnalysisReport, LlmConversation, LlmMessage, LlmToolAuditLog
-from app.models.planning import AssetAllocationTarget, CashReservePolicy, FinancialGoal
+from app.models.planning import (
+    AssetAllocationTarget,
+    Budget,
+    CashReservePolicy,
+    FinancialGoal,
+    TaxBreakDismissal,
+    TriageDismissal,
+)
 from app.models.properties import Property, PropertyValuation
 from app.models.transactions import (
     CategorizationRule,
@@ -24,11 +31,13 @@ __all__ = [
     "AccountBalanceSnapshot",
     "AnalysisReport",
     "AssetAllocationTarget",
+    "Budget",
     "CashReservePolicy",
     "CategorizationRule",
     "Category",
     "FinancialAccount",
     "FinancialGoal",
+    "TaxBreakDismissal",
     "Household",
     "ImportBatch",
     "ImportMapping",
@@ -47,5 +56,6 @@ __all__ = [
     "Session",
     "Transaction",
     "TransactionSplit",
+    "TriageDismissal",
     "User",
 ]

@@ -22,12 +22,35 @@ if not os.environ.get("ENCRYPTION_KEY"):
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import Base
 from app.main import app
 from app.seed import seed
+
+
+def _assert_disposable_database(url: str) -> None:
+    """The suite drops every table, so refuse to point it at a real database.
+
+    This guard exists because running the suite inside the app container used
+    the container's DATABASE_URL (the production database) and wiped it: the
+    env-var default below never applies when that variable is already set.
+    """
+    parsed = make_url(url)
+    if parsed.get_backend_name() == "sqlite":
+        return
+    name = parsed.database or ""
+    if not name.endswith("_test"):
+        raise RuntimeError(
+            f"Refusing to run the test suite against database {name!r}: every test "
+            "drops and recreates all tables. Point DATABASE_URL at a database whose "
+            "name ends in '_test' (tests default to pecunia_test)."
+        )
+
+
+_assert_disposable_database(settings.database_url)
 
 
 @pytest.fixture(scope="session")

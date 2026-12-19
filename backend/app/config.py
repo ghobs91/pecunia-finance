@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     ollama_model: str = "llama3.1"
     ollama_timeout: float = 120.0
     llm_mock_mode: bool = False  # deterministic canned responses (tests, no GPU)
+    # Qwen3-style models stream a long `reasoning_content` before the answer. The
+    # client discards it, so thinking is pure latency here and can starve the
+    # answer at max_tokens; disable it unless an operator asks for it.
+    llm_enable_thinking: bool = False
 
     # SimpleFIN connector
     simplefin_base_url: str = "https://beta-bridge.simplefin.org"
@@ -53,6 +57,9 @@ class Settings(BaseSettings):
 
     # Jobs
     jobs_enabled: bool = True
+
+    # Short-lived import session files (defaults to the system temp dir).
+    import_dir: str = ""
 
     @property
     def is_production(self) -> bool:

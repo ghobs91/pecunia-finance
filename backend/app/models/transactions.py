@@ -99,6 +99,11 @@ class Transaction(Base):
     recurring_rule_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("recurring_transaction_rule.id", ondelete="SET NULL"), nullable=True
     )
+    # Set when the household linked this incoming transaction as a refund of an
+    # earlier expense. Linked refunds reduce spending in that expense's category.
+    refund_of_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("transaction.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     source_transaction_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     import_batch_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("import_batch.id", ondelete="SET NULL"), nullable=True
@@ -158,6 +163,9 @@ class RecurringTransactionRule(Base):
     next_expected_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     source: Mapped[str] = mapped_column(String(20), default="system", nullable=False)  # system|user
+    # User's subscription triage decision: undecided | keep | cancel.
+    triage_status: Mapped[str] = mapped_column(String(20), default="undecided", nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

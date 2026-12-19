@@ -31,6 +31,10 @@ class ImportBatch(Base):
     rows_total: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     rows_imported: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     rows_duplicate: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Subset of rows_duplicate matched only by amount + date + shared text.
+    rows_probable: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Existing rows corrected or promoted pending -> posted by this import.
+    rows_updated: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     rows_error: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("user.id", ondelete="SET NULL"), nullable=True

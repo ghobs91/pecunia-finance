@@ -61,6 +61,8 @@ export default function InvestmentsPage() {
     allocation: { asset_class: string; market_value: number; share: number | null }[];
     securities: { name: string; ticker: string | null; asset_class: string; market_value: number }[];
     uninvested_cash: number;
+    unclassified_value: number;
+    unclassified_accounts: { account_id: string; name: string; market_value: number }[];
     by_account: { account_id: string; market_value: number }[];
   };
   const drift = (data.drift.metrics.drift as {
@@ -121,7 +123,7 @@ export default function InvestmentsPage() {
         }
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatCard
           title="Portfolio change"
           value={fmtMoney(totals.gain)}
@@ -153,22 +155,27 @@ export default function InvestmentsPage() {
 
       {perf.flow_count === 0 && (
         <p className="text-xs text-muted-foreground">
-          No contributions or withdrawals were recorded in this window, so the time-weighted and
-          money-weighted returns measure the same thing. Record deposits as contributions (or
-          categorize the transfer as a transfer) and they separate.
+          No contributions or withdrawals in this window, so both returns measure the same thing. Record
+          deposits as contributions and they separate.
         </p>
       )}
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <SectionCard title="Asset allocation" subtitle={data.allocation.methodology}>
+        <SectionCard title="Asset allocation" methodology={data.allocation.methodology}>
           <Donut data={donut} height={260} />
           <div className="mt-2 flex flex-wrap gap-2">
             <Badge variant="secondary">Uninvested cash: {fmtMoney(alloc.uninvested_cash)}</Badge>
+            {alloc.unclassified_value > 0 && (
+              <Badge variant="secondary">
+                Unclassified: {fmtMoney(alloc.unclassified_value)} ({alloc.unclassified_accounts.length} account
+                {alloc.unclassified_accounts.length === 1 ? "" : "s"} without holdings)
+              </Badge>
+            )}
             <Badge variant="secondary">{alloc.by_account.length} investment account(s)</Badge>
           </div>
         </SectionCard>
 
-        <SectionCard title="Target vs actual allocation" subtitle={data.drift.methodology}>
+        <SectionCard title="Target vs actual allocation" methodology={data.drift.methodology}>
           <Table>
             <TableHeader>
               <TableRow>
@@ -203,8 +210,7 @@ export default function InvestmentsPage() {
           </Table>
           {drift.length > 0 && (
             <p className="mt-2 text-xs text-muted-foreground">
-              Classes ≥ 5 percentage points off target are flagged. Rebalancing is a decision for the household — this
-              tool does not give prescriptive security-level advice.
+              Classes ≥ 5 points off target are flagged.
             </p>
           )}
         </SectionCard>
@@ -212,7 +218,6 @@ export default function InvestmentsPage() {
 
       <SectionCard
         title="Performance by account"
-        subtitle="Contribution runs before growth: gain = ending value − opening value − net contributions."
       >
         <Table>
           <TableHeader>
@@ -259,12 +264,11 @@ export default function InvestmentsPage() {
             )}
           </TableBody>
         </Table>
-        <CaveatList caveats={data.performance.caveats} />
+        <CaveatList caveats={data.performance.caveats} collapsible />
       </SectionCard>
 
       <SectionCard
         title="Positions, cost basis and realized gains"
-        subtitle="Average cost: buys add cash paid, sells release average cost, so realized gain = proceeds − released cost."
       >
         <Table>
           <TableHeader>

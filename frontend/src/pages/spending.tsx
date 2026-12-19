@@ -1,14 +1,25 @@
-import { useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
 import { CHART_COLORS, Donut, TimeSeriesBar } from "@/components/charts";
 import { Sankey, type SankeyDrilldown } from "@/components/sankey";
+import { CategorizerWizard } from "@/components/categorizer-wizard";
+import { MerchantDetailDialog } from "@/components/merchant-detail-dialog";
 import {
+  ESSENTIAL_COLOR,
+  ESSENTIAL_GROUP_NAME,
+  NON_ESSENTIAL_COLOR,
+  NON_ESSENTIAL_GROUP_NAME,
   buildCategoriesToMerchants,
   buildIncomeToCategories,
   buildMerchantBreakdown,
+  focusSankey,
+  type SankeyNode,
 } from "@/lib/sankey";
 import { summarizeCoverage } from "@/lib/coverage";
+import { useCategories } from "@/lib/queries";
+import { categoryColor } from "@/lib/ask";
 import { useDateRange } from "@/components/date-range-picker";
 import { BudgetsPanel } from "@/components/budgets-panel";
 import { SectionCard } from "@/components/stat-card";
@@ -50,7 +61,12 @@ interface CashFlowResult {
 interface CategoryMerchantFlowsResult {
   metrics: {
     total_spending: number;
-    flows: { category_name: string; merchant_name: string; total: number }[];
+    flows: {
+      category_name: string;
+      merchant_name: string;
+      merchant_id: string | null;
+      total: number;
+    }[];
     truncated: boolean;
   };
   caveats: string[];
@@ -59,7 +75,13 @@ interface CategoryMerchantFlowsResult {
 
 export default function SpendingPage() {
   const { start, end } = useDateRange();
+  const allCategories = useCategories();
+  const categoryById = useMemo(() => new Map((allCategories.data ?? []).map((c) => [c.id, c])), [allCategories.data]);
+  const navigate = useNavigate();
   const [drillCategory, setDrillCategory] = useState<{ id: string; name: string } | null>(null);
+  const [merchantDetail, setMerchantDetail] = useState<{ id: string; name: string } | null>(null);
+  // Category whose folded merchants are being triaged in the wizard.
+  const [categorizeFor, setCategorizeFor] = useState<string | null>(null);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["spending", start, end],
@@ -79,9 +101,13 @@ export default function SpendingPage() {
 
   const flows = useQuery({
     queryKey: ["sankey-flows", start, end],
+    // The endpoint returns the largest flows, and a busy category can push a
+    // whole other category out of the first 200 — the drill-through then has no
+    // merchant rows for a band that is plainly on screen (Uncategorized is
+    // usually the deepest one). Ask for the full set instead.
     queryFn: () =>
       api.get<CategoryMerchantFlowsResult>(
-        `/analytics/spending/category-merchant-flows?start=${start}&end=${end}`,
+        `/analytics/spending/category-merchant-flows?start=${start}&end=${end}&limit=2000`,
       ),
   });
 
@@ -96,14 +122,44 @@ export default function SpendingPage() {
 
   // Clicking a category band focuses it and lists every merchant behind it —
   // the overview graphs only have room for a few, this view has them all.
+  // Clicking an essential / non-essential group keeps the income graph and
+  // focuses that half so its categories are easier to read.
   const sankeyDrilldown = useMemo<SankeyDrilldown | undefined>(() => {
     const flowRows = flows.data?.metrics.flows ?? [];
-    if (flowRows.length === 0) return undefined;
     return (node) => {
-      if (node.drillKey === undefined) return null;
-      return buildMerchantBreakdown(node.drillKey, flowRows, { displayName: node.name });
+      if (node.drillKey !== undefined) {
+        if (flowRows.length === 0) return null;
+        return buildMerchantBreakdown(node.drillKey, flowRows, { displayName: node.name });
+      }
+      if (
+        node.name === ESSENTIAL_GROUP_NAME ||
+        node.name === NON_ESSENTIAL_GROUP_NAME
+      ) {
+        return focusSankey(incomeSankey, node.name)?.graph ?? null;
+      }
+      return null;
     };
-  }, [flows.data]);
+  }, [flows.data, incomeSankey]);
+
+  // Merchant bands are entities, not categories: tapping one opens its
+  // transactions and default category instead of drilling into a new graph.
+  // A folded band stands for the long tail, so it opens the queue instead.
+  const selectNode = useCallback((node: SankeyNode) => {
+    if (node.foldedCount !== undefined) {
+      setCategorizeFor(node.foldedOf ?? "Uncategorized");
+      return true;
+    }
+    if (!node.merchantId) return false;
+    setMerchantDetail({ id: node.merchantId, name: node.name });
+    return true;
+  }, []);
+
+  const describeAction = useCallback((node: SankeyNode) => {
+    if (node.foldedCount !== undefined) {
+      return `Click to categorize the ${node.foldedCount} merchants behind this band`;
+    }
+    return node.merchantId ? "Click to see transactions and edit the category" : null;
+  }, []);
 
   const drillTxns = useQuery({
     queryKey: ["drill", drillCategory?.id, start, end],
@@ -142,13 +198,38 @@ export default function SpendingPage() {
     }[]) ?? [];
   const coverage = summarizeCoverage(cashFlow.data?.metrics, cashFlow.data?.metrics.income ?? null);
   const total = data.by_category.metrics.total_spending;
-  const essential = cats.filter((c) => c.is_essential).reduce((s, c) => s + c.total, 0);
+  const essential =
+    data.by_category.metrics.essential_spending ??
+    cats.filter((c) => c.is_essential).reduce((s, c) => s + c.total, 0);
+  const nonEssential = Math.max(
+    0,
+    data.by_category.metrics.non_essential_spending ?? total - essential,
+  );
+  const categoryGroups = [
+    {
+      key: "essential",
+      label: "Essential",
+      color: ESSENTIAL_COLOR,
+      total: essential,
+      rows: cats
+        .filter((c) => c.is_essential)
+        .sort((a, b) => b.total - a.total),
+    },
+    {
+      key: "non_essential",
+      label: "Non-essential",
+      color: NON_ESSENTIAL_COLOR,
+      total: nonEssential,
+      rows: cats
+        .filter((c) => !c.is_essential)
+        .sort((a, b) => b.total - a.total),
+    },
+  ].filter((group) => group.rows.length > 0);
 
-  const donutData = cats.slice(0, 10).map((c, i) => ({
-    name: c.category_name,
-    value: c.total,
-    color: CHART_COLORS[i % CHART_COLORS.length],
-  }));
+  const donutData = [
+    { name: "Essential", value: essential, color: ESSENTIAL_COLOR },
+    { name: "Non-essential", value: nonEssential, color: NON_ESSENTIAL_COLOR },
+  ].filter((slice) => slice.value > 0);
 
   const chartSeries = trendSeries.cats.map((c, i) => ({
     key: `cat:${c.id}`,
@@ -169,7 +250,9 @@ export default function SpendingPage() {
         description={
           <>
             {start} → {end} · Total <span data-money>{fmtMoney(total)}</span> · Essential{" "}
-            <span data-money>{fmtMoney(essential)}</span> ({fmtPct(total ? essential / total : null, 0)})
+            <span data-money>{fmtMoney(essential)}</span> ({fmtPct(total ? essential / total : null, 0)}) ·
+            Non-essential <span data-money>{fmtMoney(nonEssential)}</span> (
+            {fmtPct(total ? nonEssential / total : null, 0)})
           </>
         }
       />
@@ -180,21 +263,35 @@ export default function SpendingPage() {
 
       <SectionCard
         title="Spending flows"
-        subtitle="Drag nodes to rearrange. Values come from the same deterministic analytics as the tables below."
+        subtitle="Drag to rearrange."
         className="col-span-full"
       >
         <Tabs defaultValue="income-categories">
           <TabsList>
-            <TabsTrigger value="income-categories">Income → Categories</TabsTrigger>
-            <TabsTrigger value="categories-merchants">Categories → Merchants</TabsTrigger>
+            {/* Full flow names need ~340px; a phone gets the short forms. */}
+            <TabsTrigger value="income-categories">
+              <span className="sm:hidden">By group</span>
+              <span className="hidden sm:inline">Income → Essential split</span>
+            </TabsTrigger>
+            <TabsTrigger value="categories-merchants">
+              <span className="sm:hidden">By merchant</span>
+              <span className="hidden sm:inline">Categories → Merchants</span>
+            </TabsTrigger>
           </TabsList>
           <TabsContent value="income-categories">
             {incomeSankey.nodes.length === 0 ? (
               <Alert variant="warning">{incomeSankey.caveats[0]}</Alert>
             ) : (
               <>
-                <Sankey graph={incomeSankey} drilldown={sankeyDrilldown} rootLabel="All flows" />
-                <CaveatList caveats={incomeSankey.caveats} />
+                <Sankey
+                  graph={incomeSankey}
+                  drilldown={sankeyDrilldown}
+                  rootLabel="All flows"
+                  onSelectNode={selectNode}
+                  describeAction={describeAction}
+                  resetToken={flows.dataUpdatedAt}
+                />
+                <CaveatList caveats={incomeSankey.caveats} collapsible />
               </>
             )}
           </TabsContent>
@@ -203,8 +300,15 @@ export default function SpendingPage() {
               <Alert variant="warning">{merchantSankey.caveats[0]}</Alert>
             ) : (
               <>
-                <Sankey graph={merchantSankey} drilldown={sankeyDrilldown} rootLabel="All flows" />
-                <CaveatList caveats={[...merchantSankey.caveats, ...(flows.data?.caveats ?? [])]} />
+                <Sankey
+                  graph={merchantSankey}
+                  drilldown={sankeyDrilldown}
+                  rootLabel="All flows"
+                  onSelectNode={selectNode}
+                  describeAction={describeAction}
+                  resetToken={flows.dataUpdatedAt}
+                />
+                <CaveatList caveats={[...merchantSankey.caveats, ...(flows.data?.caveats ?? [])]} collapsible />
               </>
             )}
           </TabsContent>
@@ -213,7 +317,7 @@ export default function SpendingPage() {
 
       <SectionCard
         title="Monthly expense trend by category"
-        subtitle={monthly.data?.methodology ?? ""}
+        methodology={monthly.data?.methodology}
         className="col-span-full"
       >
         <TimeSeriesBar
@@ -222,11 +326,14 @@ export default function SpendingPage() {
           series={[...chartSeries, { key: "other", label: "Other", color: "#94a3b8" }]}
           height={320}
         />
-        <CaveatList caveats={monthly.data?.caveats ?? []} />
+        <CaveatList caveats={monthly.data?.caveats ?? []} collapsible />
       </SectionCard>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <SectionCard title="Category breakdown" subtitle="Click a row to see its transactions">
+        <SectionCard
+          title="Category breakdown"
+          subtitle="Essential vs non-essential first; click a category row to see its transactions"
+        >
           <div className="grid gap-4 md:grid-cols-2">
             <Donut data={donutData} height={240} />
             <Table>
@@ -238,25 +345,61 @@ export default function SpendingPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {cats.map((c) => (
-                  <TableRow
-                    key={c.category_id ?? "uncategorized"}
-                    className="cursor-pointer"
-                    onClick={() =>
-                      c.category_id && setDrillCategory({ id: c.category_id, name: c.category_name })
-                    }
-                  >
-                    <TableCell>
-                      <span className="flex items-center gap-1.5">
-                        {c.category_name}
-                        {c.is_essential && <Badge variant="secondary">essential</Badge>}
-                      </span>
-                    </TableCell>
-                    <TableCell data-money className="text-right tabular-nums">
-                      {fmtMoney(c.total)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">{fmtPct(c.share_of_spending)}</TableCell>
-                  </TableRow>
+                {categoryGroups.map((group) => (
+                  <Fragment key={group.key}>
+                    <TableRow className="bg-muted/40 hover:bg-muted/40">
+                      <TableCell colSpan={3} className="py-1.5">
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                          <span className="flex items-center gap-1.5">
+                            <span
+                              aria-hidden
+                              className="inline-block h-2.5 w-2.5 rounded-full"
+                              style={{ backgroundColor: group.color }}
+                            />
+                            {group.label}
+                          </span>
+                          <span className="normal-case tabular-nums">
+                            <span data-money>{fmtMoney(group.total)}</span> ·{" "}
+                            {fmtPct(total ? group.total / total : null)}
+                          </span>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                    {group.rows.map((c) => (
+                      <TableRow
+                        key={c.category_id ?? "uncategorized"}
+                        className={c.category_id ? "cursor-pointer" : undefined}
+                        onClick={() =>
+                          c.category_id &&
+                          setDrillCategory({ id: c.category_id, name: c.category_name })
+                        }
+                      >
+                        <TableCell>
+                          <span className="flex items-center gap-1.5">
+                            <span
+                              aria-hidden
+                              className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{
+                                backgroundColor: categoryColor(
+                                  (c.category_id && categoryById.get(c.category_id)) || {
+                                    id: c.category_id,
+                                    name: c.category_name,
+                                  },
+                                ),
+                              }}
+                            />
+                            {c.category_name}
+                          </span>
+                        </TableCell>
+                        <TableCell data-money className="text-right tabular-nums">
+                          {fmtMoney(c.total)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {fmtPct(c.share_of_spending)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </Fragment>
                 ))}
               </TableBody>
             </Table>
@@ -264,7 +407,7 @@ export default function SpendingPage() {
         </SectionCard>
 
         <div className="space-y-4">
-          <SectionCard title="Merchant / payee breakdown" subtitle={data.by_merchant.methodology}>
+          <SectionCard title="Merchant / payee breakdown" methodology={data.by_merchant.methodology}>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -275,7 +418,14 @@ export default function SpendingPage() {
               </TableHeader>
               <TableBody>
                 {merchants.slice(0, 12).map((m) => (
-                  <TableRow key={m.merchant_id ?? m.merchant_name}>
+                  <TableRow
+                    key={m.merchant_id ?? m.merchant_name}
+                    className={m.merchant_id ? "cursor-pointer" : undefined}
+                    onClick={() =>
+                      m.merchant_id &&
+                      setMerchantDetail({ id: m.merchant_id, name: m.merchant_name })
+                    }
+                  >
                     <TableCell>{m.merchant_name}</TableCell>
                     <TableCell data-money className="text-right tabular-nums">
                       {fmtMoney(m.total)}
@@ -287,7 +437,7 @@ export default function SpendingPage() {
             </Table>
           </SectionCard>
 
-          <SectionCard title="Category changes vs previous period" subtitle={data.growth.methodology}>
+          <SectionCard title="Category changes vs previous period" methodology={data.growth.methodology}>
             <div className="space-y-2">
               {growth.slice(0, 8).map((g) => (
                 <div key={g.category_id} className="flex items-center justify-between gap-2 text-sm">
@@ -317,7 +467,7 @@ export default function SpendingPage() {
       {fastestGrowing.length > 0 && (
         <SectionCard
           title="Fastest-growing categories"
-          subtitle="Ranked by percentage change vs the equivalent previous period"
+          subtitle="Versus the same period a year earlier"
         >
           <div className="grid gap-2 sm:grid-cols-3">
             {fastestGrowing.map((g) => (
@@ -338,7 +488,7 @@ export default function SpendingPage() {
 
       {data.caveats.length > 0 && (
         <SectionCard title="Data caveats">
-          <CaveatList caveats={data.caveats} />
+          <CaveatList caveats={data.caveats} collapsible />
         </SectionCard>
       )}
 
@@ -391,10 +541,33 @@ export default function SpendingPage() {
             <Button variant="outline" onClick={() => setDrillCategory(null)}>
               Close
             </Button>
-            <Button onClick={() => setDrillCategory(null)}>Review in Transactions</Button>
+            <Button
+              onClick={() =>
+                drillCategory &&
+                navigate(`/transactions?category_id=${drillCategory.id}&start=${start}&end=${end}`)
+              }
+            >
+              Review in Transactions
+            </Button>
           </div>
         </DialogContent>
       </Dialog>
+
+      <CategorizerWizard
+        open={categorizeFor !== null}
+        categoryName={categorizeFor ?? "Uncategorized"}
+        start={start}
+        end={end}
+        onClose={() => setCategorizeFor(null)}
+      />
+
+      <MerchantDetailDialog
+        merchantId={merchantDetail?.id ?? null}
+        name={merchantDetail?.name ?? ""}
+        start={start}
+        end={end}
+        onClose={() => setMerchantDetail(null)}
+      />
     </>
   );
 }

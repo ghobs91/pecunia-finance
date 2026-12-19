@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { PRESETS, resolvePreset } from "@/lib/dates";
 import { Button } from "@/components/ui/button";
@@ -7,28 +7,102 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { CalendarRange } from "lucide-react";
 
+const DATE_RANGE_STORAGE_KEY = "pecunia.date-range";
+
+interface StoredDateRange {
+  preset: string;
+  start: string;
+  end: string;
+}
+
+function isIsoDate(value: unknown): value is string {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function readStoredRange(): StoredDateRange | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(DATE_RANGE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDateRange>;
+    if (
+      isIsoDate(parsed.start) &&
+      isIsoDate(parsed.end) &&
+      parsed.start <= parsed.end &&
+      typeof parsed.preset === "string"
+    ) {
+      return { preset: parsed.preset, start: parsed.start, end: parsed.end };
+    }
+  } catch {
+    // Storage can be unavailable (private mode / blocked cookies); fall back to defaults.
+  }
+  return null;
+}
+
+function writeStoredRange(range: StoredDateRange) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(DATE_RANGE_STORAGE_KEY, JSON.stringify(range));
+  } catch {
+    // Persistence is best-effort; the URL still carries the active range.
+  }
+}
+
+function rangeFromParams(params: URLSearchParams): StoredDateRange | null {
+  const start = params.get("start");
+  const end = params.get("end");
+  const urlPreset = params.get("preset");
+  if (isIsoDate(start) && isIsoDate(end) && start <= end) {
+    return { preset: urlPreset ?? "custom", start, end };
+  }
+  if (urlPreset) {
+    const resolved = resolvePreset(urlPreset);
+    return { preset: urlPreset, start: resolved.start, end: resolved.end };
+  }
+  return null;
+}
+
+function resolveRange(params: URLSearchParams): StoredDateRange {
+  return (
+    rangeFromParams(params) ??
+    readStoredRange() ?? {
+      preset: "last_3_months",
+      ...resolvePreset("last_3_months"),
+    }
+  );
+}
+
 /**
  * Global date-range control. State lives in the URL (?start=&end=&preset=)
- * so every page shares the same window.
+ * so every page shares the same window, and is mirrored to localStorage so a
+ * reload without URL params keeps the window the user picked.
  */
 export function DateRangePicker() {
   const [params, setParams] = useSearchParams();
   const [open, setOpen] = useState(false);
-  const [customStart, setCustomStart] = useState(params.get("start") ?? "");
-  const [customEnd, setCustomEnd] = useState(params.get("end") ?? "");
+  const range = resolveRange(params);
+  const preset = range.preset;
+  const [customStart, setCustomStart] = useState(range.start);
+  const [customEnd, setCustomEnd] = useState(range.end);
 
-  const preset = params.get("preset") ?? "last_3_months";
-  const range = params.get("start") && params.get("end")
-    ? { start: params.get("start")!, end: params.get("end")! }
-    : resolvePreset(preset);
+  // Persist any explicit URL window too, so links and first-load choices both
+  // survive a later reload of a bare URL.
+  useEffect(() => {
+    const fromUrl = rangeFromParams(params);
+    if (fromUrl) writeStoredRange(fromUrl);
+  }, [params]);
 
   const applyPreset = (key: string) => {
     const r = resolvePreset(key);
+    const stored = { preset: key, start: r.start, end: r.end };
+    writeStoredRange(stored);
     setParams({ preset: key, start: r.start, end: r.end });
   };
 
   const applyCustom = () => {
     if (customStart && customEnd && customStart <= customEnd) {
+      const stored = { preset: "custom", start: customStart, end: customEnd };
+      writeStoredRange(stored);
       setParams({ preset: "custom", start: customStart, end: customEnd });
       setOpen(false);
     }
@@ -89,13 +163,13 @@ export function DateRangePicker() {
   );
 }
 
-/** Reads the shared date range from the URL. */
+/** Reads the shared date range from the URL, falling back to the last stored choice. */
 export function useDateRange(): { start: string; end: string; preset: string } {
   const [params] = useSearchParams();
-  const preset = params.get("preset") ?? "last_3_months";
-  if (params.get("start") && params.get("end")) {
-    return { start: params.get("start")!, end: params.get("end")!, preset };
-  }
-  const r = resolvePreset(preset);
-  return { start: r.start, end: r.end, preset };
+  const range = resolveRange(params);
+  useEffect(() => {
+    const fromUrl = rangeFromParams(params);
+    if (fromUrl) writeStoredRange(fromUrl);
+  }, [params]);
+  return range;
 }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, ArrowUpRight, CheckCircle2, Circle } from "lucide-react";
@@ -8,16 +8,16 @@ import { useDateRange } from "@/components/date-range-picker";
 import { StatCard, SectionCard } from "@/components/stat-card";
 import { SimpleLine } from "@/components/charts";
 import { Sparkline, trendPct } from "@/components/sparkline";
-import { AlertsCard } from "@/components/alerts-card";
 import { IncomeAllocationSection } from "@/components/income-allocation-sankey";
 import { summarizeCoverage } from "@/lib/coverage";
 import { PageHeader } from "@/components/page-header";
+import { TriageCard } from "@/components/triage-card";
+import { Markdown } from "@/components/markdown";
 import { Alert, CaveatList } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAccounts, visibleAccounts } from "@/lib/queries";
-import { accountIcon } from "@/lib/nav";
 import type { Budget, OverviewResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -67,14 +67,13 @@ export default function OverviewPage() {
   const balanceAsOf = data?.as_of ?? end;
   const series = (history.data?.metrics.series ?? []).filter((s) => (s.total_assets ?? s.net_worth) !== null);
   const assetSeries = series.map((s) => s.total_assets);
-  const chips = useMemo(() => visibleAccounts(accounts.data).slice(0, 4), [accounts.data]);
 
   if (isLoading) {
     return (
       <>
         <Skeleton className="h-9 w-64" />
         <Skeleton className="h-40" />
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
           {Array.from({ length: 8 }).map((_, i) => (
             <Skeleton key={i} className="h-28" />
           ))}
@@ -94,6 +93,11 @@ export default function OverviewPage() {
   const ta = data.total_assets;
   const nw = data.net_worth;
   const assetTrend = trendPct(assetSeries);
+  // A mortgage with no property makes total assets look complete while the
+  // house is missing. That one belongs above the fold, not inside a collapsed
+  // caveat list, because the headline number is wrong without it.
+  const missingProperty = data.caveats.find((c) => c.startsWith("No property is recorded"));
+  const foldedCaveats = data.caveats.filter((c) => c !== missingProperty);
 
   return (
     <>
@@ -105,8 +109,6 @@ export default function OverviewPage() {
             <span className="tabular-nums">
               {fmtDate(start)} → {fmtDate(end)}
             </span>
-            <span aria-hidden>·</span>
-            <span>everything the household has, earns, and spends in this window</span>
             {!cf.is_complete_period && <Badge variant="warning">partial period</Badge>}
           </span>
         }
@@ -127,7 +129,7 @@ export default function OverviewPage() {
           and property equity — with the account breakdown one click away. */}
       <section
         aria-labelledby="total-assets-heading"
-        className="rounded-xl border bg-gradient-to-br from-primary/[0.05] via-transparent to-transparent p-5 shadow-soft sm:p-6"
+        className="rounded-xl border bg-gradient-to-br from-primary/[0.05] via-transparent to-transparent p-4 shadow-soft sm:p-6"
       >
         <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
           <div className="min-w-0">
@@ -138,7 +140,7 @@ export default function OverviewPage() {
               Total assets
             </h2>
             <div className="mt-1 flex flex-wrap items-end gap-x-3 gap-y-1">
-              <span data-money className="text-4xl font-semibold tabular-nums tracking-tight">
+              <span data-money className="text-3xl font-semibold tabular-nums tracking-tight sm:text-4xl">
                 {fmtMoney(ta.total_assets)}
               </span>
               {assetTrend !== null && (
@@ -170,54 +172,36 @@ export default function OverviewPage() {
               </span>{" "}
               other liabilities.
             </p>
+            {missingProperty && (
+              <Alert variant="warning" className="mt-3">
+                <span>
+                  This total counts {fmtMoney(ta.other_liabilities)} of debt but no home, so it is short by
+                  the property's market value.{" "}
+                </span>
+                <Link to="/settings?tab=property" className="font-medium underline">
+                  Add the property
+                </Link>
+              </Alert>
+            )}
             <div className="mt-3 flex flex-wrap gap-2">
               <Button asChild size="sm" variant="outline">
                 <Link to="/net-worth">
                   Asset detail <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
               </Button>
-              <Button asChild size="sm" variant="ghost">
+              {/* The tab bar already is the phone's route to the ledger. */}
+              <Button asChild size="sm" variant="ghost" className="hidden sm:inline-flex">
                 <Link to="/transactions">All transactions</Link>
               </Button>
             </div>
           </div>
 
-          {chips.length > 0 && (
-            <div className="grid w-full shrink-0 grid-cols-2 gap-2 @container sm:max-w-md">
-              {chips.map((account) => {
-                const Icon = accountIcon(account.type);
-                return (
-                  <Link
-                    key={account.id}
-                    to={`/transactions?account_id=${account.id}`}
-                    className="group flex items-center gap-2 rounded-lg border bg-background/70 px-2.5 py-2 transition-colors hover:border-primary/40 hover:bg-background"
-                  >
-                    <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-2xs text-muted-foreground">{account.name}</span>
-                      <span
-                        data-money
-                        className={cn(
-                          "block truncate text-xs font-medium tabular-nums",
-                          (account.current_balance ?? 0) < 0 ? "text-negative" : "text-foreground",
-                        )}
-                      >
-                        {fmtMoney(account.current_balance, 0)}
-                      </span>
-                    </span>
-                    <ArrowUpRight
-                      className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
-                      aria-hidden="true"
-                    />
-                  </Link>
-                );
-              })}
-            </div>
-          )}
         </div>
         {assetSeries.length > 1 && (
           <div className="mt-4 border-t pt-3">
-            <div className="flex items-baseline justify-between gap-3">
+            {/* A 40px unlabelled sparkline is decoration on a phone; the real
+                "Assets over time" chart is one card below. */}
+            <div className="hidden items-baseline justify-between gap-3 sm:flex">
               <span className="text-2xs text-muted-foreground">Total assets over the window</span>
               <span className="text-2xs text-muted-foreground">{series.length} monthly snapshots</span>
             </div>
@@ -227,7 +211,7 @@ export default function OverviewPage() {
               values={assetSeries}
               width={960}
               height={40}
-              className="mt-1 h-10 w-full"
+              className="mt-1 hidden h-10 w-full sm:block"
               strokeWidth={1.75}
               area={false}
             />
@@ -242,17 +226,6 @@ export default function OverviewPage() {
           </div>
         )}
       </section>
-
-      <IncomeAllocationSection start={start} end={end} />
-
-      <SetupChecklist
-        hasAccounts={visibleAccounts(accounts.data).length > 0}
-        hasTransactions={cf.transaction_count > 0}
-        hasBudgets={(budgets.data?.length ?? 0) > 0}
-        hasProperty={ta.property_count > 0}
-      />
-
-      <AlertsCard />
 
       <section aria-labelledby="balance-sheet-heading" className="space-y-3">
         <div className="flex items-end justify-between">
@@ -271,7 +244,7 @@ export default function OverviewPage() {
             Net worth detail
           </Link>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
           <StatCard
             title="Net worth"
             value={fmtMoney(nw.net_worth)}
@@ -318,6 +291,17 @@ export default function OverviewPage() {
         </div>
       </section>
 
+      <TriageCard />
+
+      <IncomeAllocationSection start={start} end={end} />
+
+      <SetupChecklist
+        hasAccounts={visibleAccounts(accounts.data).length > 0}
+        hasTransactions={cf.transaction_count > 0}
+        hasBudgets={(budgets.data?.length ?? 0) > 0}
+        hasProperty={ta.property_count > 0}
+      />
+
       <section aria-labelledby="cash-flow-heading" className="space-y-3">
         <div className="flex items-end justify-between">
           <div>
@@ -338,7 +322,7 @@ export default function OverviewPage() {
           </Link>
         </div>
         {coverage.headline && <Alert variant="warning">{coverage.headline}</Alert>}
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
           <StatCard
             title="Income"
             value={fmtSigned(cf.income)}
@@ -374,10 +358,7 @@ export default function OverviewPage() {
       </section>
 
       {ta.breakdown.length > 0 && (
-        <SectionCard
-          title="What makes up your assets"
-          subtitle={`Balances as of ${fmtDate(balanceAsOf)}; property equity uses the latest market value and linked mortgage balance.`}
-        >
+        <SectionCard title="What makes up your assets" subtitle={`Balances as of ${fmtDate(balanceAsOf)}`}>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {ta.breakdown.map((row) => (
               <div
@@ -397,11 +378,11 @@ export default function OverviewPage() {
       <div className="grid gap-4 lg:grid-cols-3">
         <SectionCard
           title="Assets over time"
-          subtitle={history.data?.methodology ?? ""}
+          methodology={history.data?.methodology}
           className="lg:col-span-2"
         >
           <SimpleLine data={series} xKey="date" yKey="total_assets" />
-          <CaveatList caveats={history.data?.caveats ?? []} />
+          <CaveatList caveats={history.data?.caveats ?? []} collapsible />
         </SectionCard>
 
         <div className="space-y-4">
@@ -423,14 +404,14 @@ export default function OverviewPage() {
               </div>
               {data.data_freshness.issues.length > 0 && (
                 <div className="border-t pt-2">
-                  <CaveatList caveats={data.data_freshness.issues} />
+                  <CaveatList caveats={data.data_freshness.issues} collapsible />
                 </div>
               )}
             </div>
           </SectionCard>
-          {data.caveats.length > 0 && (
+          {foldedCaveats.length > 0 && (
             <SectionCard title="Data caveats">
-              <CaveatList caveats={data.caveats} />
+              <CaveatList caveats={foldedCaveats} collapsible />
             </SectionCard>
           )}
         </div>
@@ -439,9 +420,9 @@ export default function OverviewPage() {
       {brief && (
         <SectionCard
           title="Household financial brief"
-          subtitle="AI narrative over deterministic calculations — verify figures against the cards above"
+          subtitle="AI narrative — check it against the cards above."
         >
-          <div className="prose prose-sm max-w-none whitespace-pre-wrap text-sm leading-relaxed">{brief}</div>
+          <Markdown text={brief} className="text-sm leading-relaxed" />
         </SectionCard>
       )}
     </>

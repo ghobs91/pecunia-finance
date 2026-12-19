@@ -63,10 +63,10 @@ export default function CashPlanningPage() {
       <PageHeader
         section="Plan"
         title="Cash planning"
-        description="Emergency-fund position, upcoming obligations, and a month-end projection. Estimates, not guarantees."
+        description="Estimates, not guarantees."
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <StatCard
           title="Cash reserve"
           value={fmtMoney(displayed.cash_reserve)}
@@ -87,7 +87,7 @@ export default function CashPlanningPage() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <SectionCard title="Projected end-of-month cash" subtitle={data.projection.methodology}>
+        <SectionCard title="Projected end-of-month cash" methodology={data.projection.methodology}>
           <div className="grid grid-cols-2 gap-4 text-sm">
             <div>
               <div className="text-muted-foreground">Current cash</div>
@@ -133,11 +133,11 @@ export default function CashPlanningPage() {
               </Table>
             )}
           </div>
-          <CaveatList caveats={data.projection.caveats} />
+          <CaveatList caveats={data.projection.caveats} collapsible />
         </SectionCard>
 
         <div className="space-y-4">
-          <SectionCard title="Scenario planner" subtitle="Adjust assumptions to explore outcomes. These are estimates only.">
+          <SectionCard title="Scenario planner" subtitle="Estimates only.">
             <div className="space-y-3">
               <div className="space-y-1">
                 <Label>Emergency-fund target (months)</Label>
@@ -168,14 +168,14 @@ export default function CashPlanningPage() {
 
       <SectionCard
         title="Recurring expenses"
-        subtitle="Detection is statistical. A grouping becomes a rule only after someone confirms it, and only confirmed rules reach the projection above."
+        subtitle="Only confirmed rules reach the projection."
       >
         <RecurringRules />
       </SectionCard>
 
       {data.caveats.length > 0 && (
         <SectionCard title="Data caveats">
-          <CaveatList caveats={data.caveats} />
+          <CaveatList caveats={data.caveats} collapsible />
         </SectionCard>
       )}
     </>

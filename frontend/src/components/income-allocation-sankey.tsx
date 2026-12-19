@@ -1,7 +1,13 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { fmtMoney } from "@/lib/format";
+import { CategorizerWizard } from "@/components/categorizer-wizard";
+import { MerchantDetailDialog } from "@/components/merchant-detail-dialog";
+import {
+  SankeySegmentTransactions,
+  type SankeySegmentSelection,
+} from "@/components/sankey-segment-transactions";
 import { Alert, CaveatList } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,6 +15,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { Sankey, type SankeyDrilldown } from "@/components/sankey";
 import {
+  ESSENTIAL_GROUP_NAME,
+  NON_ESSENTIAL_GROUP_NAME,
+  OTHER_ESSENTIAL_NAME,
+  OTHER_NON_ESSENTIAL_NAME,
   buildCategoryGroupBreakdown,
   buildIncomeAllocationSankey,
   buildMerchantBreakdown,
@@ -16,8 +26,10 @@ import {
   TOP_ALLOCATION_CATEGORIES,
   type CategoryMerchantFlow,
   type IncomeAllocationPeriod,
+  type SankeyNode,
 } from "@/lib/sankey";
 import { cn } from "@/lib/utils";
+import { useIsPhone } from "@/lib/use-media-query";
 
 type View = "month" | "year";
 
@@ -37,9 +49,9 @@ interface CategoryMerchantFlowsResponse {
 }
 
 const SAVING_COLOR = "#22c55e";
-const WEALTH_COLOR = "#10b981";
+const INVESTING_COLOR = "#14b8a6";
 const SPENDING_COLOR = "#f59e0b";
-const CASH_COLOR = "#94a3b8";
+const CASH_COLOR = "#b45309";
 
 /**
  * A range that covers several months inside one calendar year is read as a
@@ -87,6 +99,14 @@ function Stat({
 export function IncomeAllocationSection({ start, end }: { start: string; end: string }) {
   const [view, setView] = useState<View>(() => defaultView(start, end));
   const [selected, setSelected] = useState<string | null>(null);
+  const [segmentSelection, setSegmentSelection] = useState<{
+    selection: SankeySegmentSelection;
+    periodStart: string;
+    periodEnd: string;
+  } | null>(null);
+  const [merchantDetail, setMerchantDetail] = useState<{ id: string; name: string } | null>(null);
+  // Category whose folded merchants are being triaged in the wizard.
+  const [categorizeFor, setCategorizeFor] = useState<string | null>(null);
 
   // The date-range control in the header governs the whole page, this panel
   // included: the view switch only changes how that range is bucketed (months
@@ -105,6 +125,11 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
     selected && periods.some((period) => period.period === selected) ? selected : fallback;
   const period = periods.find((item) => item.period === activeKey) ?? periods[periods.length - 1];
 
+  // A selection belongs to the period that was drawn when the user clicked it.
+  useEffect(() => {
+    setSegmentSelection(null);
+  }, [period?.start, period?.end]);
+
   const merchantFlows = useQuery({
     // Merchant detail must cover exactly the period the chart is showing: on a
     // multi-month page range the monthly view is a slice of it, and querying the
@@ -113,32 +138,50 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
     enabled: Boolean(period),
     queryFn: () =>
       api.get<CategoryMerchantFlowsResponse>(
-        `/analytics/spending/category-merchant-flows?start=${period!.start}&end=${period!.end}`,
+        `/analytics/spending/category-merchant-flows?start=${period!.start}&end=${period!.end}&limit=2000`,
       ),
   });
 
+  const isPhone = useIsPhone();
+
+  // A phone draws two levels (Income → Saving/Spending) and expands each branch
+  // on tap; four levels of bands in 390px overlap into unreadable labels.
   const graph = useMemo(
     () =>
       period
-        ? buildIncomeAllocationSankey(period)
+        ? buildIncomeAllocationSankey(period, isPhone ? { maxDepth: 1 } : {})
         : { nodes: [], links: [], caveats: [] as string[] },
-    [period],
+    [period, isPhone],
   );
 
   // Drilling into Spending shows every category, not just the top eight drawn
-  // in the overview, so the focused graph is built uncapped.
+  // in the overview, so the focused graph is built uncapped. On a phone the cap
+  // stays: an uncapped branch is the same unreadable wall one level down.
   const expandedGraph = useMemo(
     () =>
       period
-        ? buildIncomeAllocationSankey(period, { maxCategories: Infinity })
+        ? buildIncomeAllocationSankey(
+            period,
+            isPhone ? {} : { maxCategories: Infinity },
+          )
         : null,
-    [period],
+    [period, isPhone],
   );
 
   const drilldown = useMemo<SankeyDrilldown | undefined>(() => {
     if (!period || !expandedGraph) return undefined;
     const flows = merchantFlows.data?.metrics.flows ?? [];
-    const foldedCategories = period.spending_categories.slice(TOP_ALLOCATION_CATEGORIES);
+    const sortedCategories = [...period.spending_categories]
+      .filter((category) => category.total > 0.005)
+      .sort((a, b) => b.total - a.total);
+    const foldedCategories = {
+      essential: sortedCategories
+        .filter((category) => category.is_essential === true)
+        .slice(TOP_ALLOCATION_CATEGORIES),
+      nonEssential: sortedCategories
+        .filter((category) => category.is_essential !== true)
+        .slice(TOP_ALLOCATION_CATEGORIES),
+    };
     return (node) => {
       if (node.drillKey !== undefined) {
         return buildMerchantBreakdown(node.drillKey, flows, {
@@ -148,24 +191,81 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
       }
       switch (node.name) {
         case "Spending":
+        case "Investing":
         case "Saving":
-        case "Builds wealth":
         case "Cash reserves used":
+        case ESSENTIAL_GROUP_NAME:
+        case NON_ESSENTIAL_GROUP_NAME:
           return focusSankey(expandedGraph, node.name)?.graph ?? null;
-        case "Other categories":
-          return buildCategoryGroupBreakdown("Other categories", foldedCategories);
+        case OTHER_ESSENTIAL_NAME:
+          return buildCategoryGroupBreakdown(node.name, foldedCategories.essential);
+        case OTHER_NON_ESSENTIAL_NAME:
+          return buildCategoryGroupBreakdown(node.name, foldedCategories.nonEssential);
         default:
           return null;
       }
     };
   }, [period, expandedGraph, merchantFlows.data]);
 
+  // Selecting any band loads the transactions behind it into the table under
+  // the chart. Folded merchant bands stay leaves (they have no drill graph),
+  // while ordinary bands continue to drill down as before.
+  const selectNode = useCallback(
+    (node: SankeyNode) => {
+      if (!period) return false;
+      const segment =
+        node.segment ??
+        (node.drillKey
+          ? ({ type: "category", category: node.drillKey } as const)
+          : undefined);
+      if (segment) {
+        setSegmentSelection({
+          selection: { label: node.name, segment },
+          periodStart: period.start,
+          periodEnd: period.end,
+        });
+      }
+      if (node.foldedCount !== undefined || node.merchantId) return true;
+      return false;
+    },
+    [period],
+  );
+
+  const describeAction = useCallback(
+    (node: SankeyNode) => {
+      if (node.foldedCount !== undefined) {
+        return `${isPhone ? "Tap" : "Click"} to see the transactions behind this band`;
+      }
+      if (node.merchantId) {
+        return `${isPhone ? "Tap" : "Click"} to see this merchant's transactions`;
+      }
+      return node.segment
+        ? `${isPhone ? "Tap" : "Click"} to see transactions for this segment`
+        : null;
+    },
+    [isPhone],
+  );
+
+  const spendingEssential = period
+    ? Math.max(
+        0,
+        period.spending_essential ??
+          period.spending_categories
+            .filter((category) => category.is_essential === true)
+            .reduce((sum, category) => sum + category.total, 0),
+      )
+    : 0;
+  const spendingNonEssential = period
+    ? Math.max(0, period.spending_non_essential ?? period.spending_total - spendingEssential)
+    : 0;
+
   const summary = period
     ? [
         `Sankey diagram for ${period.label}.`,
         `Income ${fmtMoney(period.income)}.`,
-        `Saving ${fmtMoney(period.wealth_total + Math.max(0, period.unallocated))}: builds wealth ${fmtMoney(period.wealth_total)} (investments ${fmtMoney(period.investments)}, mortgage principal ${fmtMoney(period.mortgage_principal)}) and cash retained ${fmtMoney(Math.max(0, period.unallocated))}.`,
-        `Spending ${fmtMoney(period.spending_total)}${
+        `Investing ${fmtMoney(period.investing_total)}: investment contributions ${fmtMoney(period.investment_contributions)}, mortgage payments ${fmtMoney(period.mortgage_payments)}.`,
+        `Saving ${fmtMoney(period.saving_total)} left in checking and savings.`,
+        `Spending ${fmtMoney(period.spending_total)} (essential ${fmtMoney(spendingEssential)}, non-essential ${fmtMoney(spendingNonEssential)})${
           period.spending_categories.length > 0
             ? `, led by ${period.spending_categories
                 .slice(0, 5)
@@ -173,10 +273,12 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
                 .join(", ")}`
             : ""
         }.`,
-        period.unallocated >= 0
-          ? `Cash retained ${fmtMoney(period.unallocated)}.`
-          : `Cash reserves used ${fmtMoney(Math.abs(period.unallocated))}.`,
-      ].join(" ")
+        period.cash_reserves_used > 0
+          ? `Cash reserves used ${fmtMoney(period.cash_reserves_used)}.`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ")
     : "Income allocation Sankey diagram.";
 
   const caveats = Array.from(
@@ -195,8 +297,7 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
             Where your income goes
           </h2>
           <p className="text-xs text-muted-foreground">
-            Wealth building stays with you; spending leaves. Paying down mortgage principal counts
-            as wealth building.
+            Spending, saving, and investing — mortgage payments count as investing.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -285,10 +386,10 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
                 <span className="inline-flex items-center gap-1.5">
                   <span
                     className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: WEALTH_COLOR }}
+                    style={{ backgroundColor: INVESTING_COLOR }}
                     aria-hidden="true"
                   />
-                  Builds wealth
+                  Investing
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span
@@ -298,39 +399,21 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
                   />
                   Spending
                 </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: CASH_COLOR }}
-                    aria-hidden="true"
-                  />
-                  Cash retained
-                </span>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <Stat label="Income" value={fmtMoney(period.income)} color="#0ea5e9" />
               <Stat
-                label="Saving"
-                value={fmtMoney(period.wealth_total + Math.max(0, period.unallocated))}
-                color={SAVING_COLOR}
-                hint={
-                  period.income > 0
-                    ? `${Math.round(
-                        ((period.wealth_total + Math.max(0, period.unallocated)) / period.income) * 100,
-                      )}% of income`
-                    : undefined
-                }
-              />
-              <Stat
-                label="Builds wealth"
-                value={fmtMoney(period.wealth_total)}
-                color={WEALTH_COLOR}
+                label="Investing"
+                value={fmtMoney(period.investing_total)}
+                color={INVESTING_COLOR}
                 hint={[
-                  period.investments > 0 ? `Investments ${fmtMoney(period.investments)}` : "",
-                  period.mortgage_principal > 0
-                    ? `Mortgage principal ${fmtMoney(period.mortgage_principal)}`
+                  period.investment_contributions > 0
+                    ? `Investments ${fmtMoney(period.investment_contributions)}`
+                    : "",
+                  period.mortgage_payments > 0
+                    ? `Mortgage ${fmtMoney(period.mortgage_payments)}`
                     : "",
                 ]
                   .filter(Boolean)
@@ -341,17 +424,35 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
                 value={fmtMoney(period.spending_total)}
                 color={SPENDING_COLOR}
                 hint={
-                  period.income > 0
-                    ? `${Math.round((period.spending_total / period.income) * 100)}% of income`
-                    : undefined
+                  period.spending_total > 0
+                    ? `Essential ${fmtMoney(spendingEssential)} · Non-essential ${fmtMoney(spendingNonEssential)}${
+                        period.income > 0
+                          ? ` · ${Math.round((period.spending_total / period.income) * 100)}% of income`
+                          : ""
+                      }`
+                    : period.income > 0
+                      ? "0% of income"
+                      : undefined
                 }
               />
               <Stat
-                label={period.unallocated >= 0 ? "Cash retained" : "Cash reserves used"}
-                value={fmtMoney(Math.abs(period.unallocated))}
-                color={CASH_COLOR}
-                hint={period.unallocated >= 0 ? "Not spent or invested" : "Outflows above income"}
+                label="Saving"
+                value={fmtMoney(period.saving_total)}
+                color={SAVING_COLOR}
+                hint={
+                  period.income > 0
+                    ? `${Math.round((period.saving_total / period.income) * 100)}% of income · left in checking/savings`
+                    : "Left in checking/savings"
+                }
               />
+              {period.cash_reserves_used > 0.005 ? (
+                <Stat
+                  label="Cash reserves used"
+                  value={fmtMoney(period.cash_reserves_used)}
+                  color={CASH_COLOR}
+                  hint="Outflows above income"
+                />
+              ) : null}
             </div>
 
             <div
@@ -362,13 +463,45 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
             >
               <Sankey
                 graph={graph}
-                height={440}
+                height={isPhone ? 300 : 440}
                 drilldown={drilldown}
+                onSelectNode={selectNode}
+                describeAction={describeAction}
+                resetToken={merchantFlows.dataUpdatedAt}
                 rootLabel="All income"
               />
             </div>
             {graph.nodes.length === 0 ? (
               <Alert variant="warning">{graph.caveats[0] ?? "No flows to draw for this period."}</Alert>
+            ) : null}
+            {period &&
+            segmentSelection &&
+            segmentSelection.periodStart === period.start &&
+            segmentSelection.periodEnd === period.end ? (
+              <SankeySegmentTransactions
+                start={period.start}
+                end={period.end}
+                selection={segmentSelection.selection}
+                onClear={() => setSegmentSelection(null)}
+                onEditMerchant={
+                  segmentSelection.selection.segment.type === "merchant" &&
+                  segmentSelection.selection.segment.merchantId
+                    ? () =>
+                        setMerchantDetail({
+                          id: segmentSelection.selection.segment.merchantId!,
+                          name: segmentSelection.selection.label,
+                        })
+                    : undefined
+                }
+                onCategorizeMerchants={
+                  segmentSelection.selection.segment.type === "other_merchants"
+                    ? () =>
+                        setCategorizeFor(
+                          segmentSelection.selection.segment.category ?? "Uncategorized",
+                        )
+                    : undefined
+                }
+              />
             ) : null}
             <p className="sr-only">{summary}</p>
 
@@ -389,6 +522,23 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
           </div>
         )}
       </div>
+      <CategorizerWizard
+        open={categorizeFor !== null}
+        categoryName={categorizeFor ?? "Uncategorized"}
+        start={period?.start ?? start}
+        end={period?.end ?? end}
+        onClose={() => setCategorizeFor(null)}
+      />
+
+      {merchantDetail && period ? (
+        <MerchantDetailDialog
+          merchantId={merchantDetail.id}
+          name={merchantDetail.name}
+          start={period.start}
+          end={period.end}
+          onClose={() => setMerchantDetail(null)}
+        />
+      ) : null}
     </section>
   );
 }

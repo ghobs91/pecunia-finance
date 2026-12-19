@@ -2,15 +2,49 @@
  * Deterministic Sankey graph builders for the Spending page.
  *
  * Two views, both computed client-side from analytics API results:
- *  1. incomeToCategories: Income → spending categories → residual net cash flow
+ *  1. incomeToCategories: Income → essential / non-essential spending → categories
+ *     (plus residual net cash flow)
  *  2. categoriesToMerchants: categories → merchants/payees
  *
  * Aggregation rules are deterministic: top-N categories by total, top-N
  * merchants per view; everything else folds into "Other" nodes.
  */
 
+export type SankeySegmentType =
+  | "income"
+  | "investing"
+  | "investment_contributions"
+  | "mortgage_payments"
+  | "other_investing"
+  | "spending"
+  | "essential"
+  | "non_essential"
+  | "category"
+  | "other_categories"
+  | "uncategorized"
+  | "saving"
+  | "cash_reserves"
+  | "merchant"
+  | "other_merchants";
+
+/**
+ * Semantic identity of a Sankey band, used to ask the backend for the
+ * transactions behind it. Display names are de-duplicated for the chart, so
+ * the band itself carries the raw key/category it came from.
+ */
+export interface SankeySegment {
+  type: SankeySegmentType;
+  category?: string;
+  essential?: boolean;
+  merchantId?: string | null;
+  merchantName?: string;
+  excludeCategories?: string[];
+}
+
 export interface SankeyNode {
   name: string;
+  /** Queryable identity for the transactions behind this band. */
+  segment?: SankeySegment;
   value?: number;
   color?: string;
   depth?: number;
@@ -26,6 +60,19 @@ export interface SankeyNode {
    * (e.g. the "Other categories" fold), so it still reads as clickable.
    */
   drillable?: boolean;
+  /**
+   * Merchant row behind a merchant/payee band. Null (or absent) for payees
+   * that were never resolved to a merchant, which have no editable default.
+   */
+  merchantId?: string | null;
+  /**
+   * How many merchants were folded into this band. A folded band stands for a
+   * crowd, not one payee, so clicking it opens the categorizer for the whole
+   * group instead of a single merchant.
+   */
+  foldedCount?: number;
+  /** Category whose smaller merchants this band folds together. */
+  foldedOf?: string;
 }
 
 export interface SankeyLink {
@@ -45,17 +92,20 @@ export interface SankeyGraph {
 export interface CategorySpend {
   category_name: string;
   total: number;
+  is_essential?: boolean;
 }
 
 export interface CategoryMerchantFlow {
   category_name: string;
   merchant_name: string;
+  merchant_id?: string | null;
   total: number;
 }
 
 export interface IncomeAllocationCategory {
   name: string;
   total: number;
+  is_essential?: boolean;
 }
 
 export interface IncomeAllocationPeriod {
@@ -67,11 +117,15 @@ export interface IncomeAllocationPeriod {
   end: string;
   is_partial: boolean;
   income: number;
-  investments: number;
-  mortgage_principal: number;
-  wealth_total: number;
+  investing_total: number;
+  investment_contributions: number;
+  mortgage_payments: number;
   spending_total: number;
+  spending_essential?: number;
+  spending_non_essential?: number;
   spending_categories: IncomeAllocationCategory[];
+  saving_total: number;
+  cash_reserves_used: number;
   unallocated: number;
   total_outflows: number;
   caveats?: string[];
@@ -82,15 +136,21 @@ export const TOP_MERCHANTS = 20;
 export const TOP_ALLOCATION_CATEGORIES = 8;
 export const TOP_BREAKDOWN_MERCHANTS = 12;
 
+export const ESSENTIAL_COLOR = "#059669";
+export const NON_ESSENTIAL_COLOR = "#f59e0b";
+export const ESSENTIAL_GROUP_NAME = "Essential spending";
+export const NON_ESSENTIAL_GROUP_NAME = "Non-essential spending";
+export const OTHER_ESSENTIAL_NAME = "Other essential categories";
+export const OTHER_NON_ESSENTIAL_NAME = "Other non-essential categories";
+
 const ALLOCATION_COLORS = {
   income: "#0ea5e9",
   saving: "#22c55e",
-  wealth: "#10b981",
+  investing: "#14b8a6",
   investments: "#059669",
   mortgage: "#0d9488",
-  otherWealth: "#14b8a6",
+  otherInvesting: "#0891b2",
   spending: "#f59e0b",
-  cash: "#94a3b8",
   cashUsed: "#b45309",
   otherCategory: "#64748b",
   uncategorized: "#a8a29e",
@@ -120,23 +180,77 @@ export function buildIncomeToCategories(
     };
   }
 
-  const sorted = [...categories].sort((a, b) => b.total - a.total);
-  const top = sorted.slice(0, TOP_CATEGORIES);
-  const rest = sorted.slice(TOP_CATEGORIES);
-  const otherTotal = rest.reduce((s, c) => s + c.total, 0);
+  const sorted = [...categories].filter((c) => c.total > 0).sort((a, b) => b.total - a.total);
   const spending = sorted.reduce((s, c) => s + c.total, 0);
   const residual = income - spending;
+  const usedNames = new Set([
+    "Income",
+    "Net cash flow (residual)",
+    ESSENTIAL_GROUP_NAME,
+    NON_ESSENTIAL_GROUP_NAME,
+  ]);
+  const uniqueName = (name: string) => {
+    if (!usedNames.has(name)) {
+      usedNames.add(name);
+      return name;
+    }
+    let candidate = `${name} (category)`;
+    let n = 2;
+    while (usedNames.has(candidate)) candidate = `${name} (category ${n++})`;
+    usedNames.add(candidate);
+    return candidate;
+  };
 
   const nodes: SankeyNode[] = [{ name: "Income", depth: 0 }];
   const links: SankeyLink[] = [];
-  for (const c of top) {
-    nodes.push({ name: c.category_name, depth: 1, drillKey: c.category_name });
-    links.push({ source: "Income", target: c.category_name, value: round2(c.total) });
+
+  const groups = [
+    {
+      name: ESSENTIAL_GROUP_NAME,
+      color: ESSENTIAL_COLOR,
+      otherName: OTHER_ESSENTIAL_NAME,
+      items: sorted.filter((c) => c.is_essential === true),
+    },
+    {
+      name: NON_ESSENTIAL_GROUP_NAME,
+      color: NON_ESSENTIAL_COLOR,
+      otherName: OTHER_NON_ESSENTIAL_NAME,
+      items: sorted.filter((c) => c.is_essential !== true),
+    },
+  ];
+
+  for (const group of groups) {
+    const groupTotal = group.items.reduce((sum, c) => sum + c.total, 0);
+    if (groupTotal <= 0) continue;
+    nodes.push({ name: group.name, value: round2(groupTotal), depth: 1, color: group.color });
+    links.push({ source: "Income", target: group.name, value: round2(groupTotal) });
+
+    const top = group.items.slice(0, TOP_CATEGORIES);
+    const rest = group.items.slice(TOP_CATEGORIES);
+    top.forEach((c, index) => {
+      const displayName = uniqueName(c.category_name);
+      nodes.push({
+        name: displayName,
+        value: round2(c.total),
+        depth: 2,
+        color: SPENDING_COLORS[index % SPENDING_COLORS.length],
+        drillKey: c.category_name,
+      });
+      links.push({ source: group.name, target: displayName, value: round2(c.total) });
+    });
+    const otherTotal = rest.reduce((sum, c) => sum + c.total, 0);
+    if (otherTotal > 0) {
+      const otherName = uniqueName(group.otherName);
+      nodes.push({
+        name: otherName,
+        value: round2(otherTotal),
+        depth: 2,
+        color: ALLOCATION_COLORS.otherCategory,
+      });
+      links.push({ source: group.name, target: otherName, value: round2(otherTotal) });
+    }
   }
-  if (otherTotal > 0) {
-    nodes.push({ name: "Other categories", depth: 1 });
-    links.push({ source: "Income", target: "Other categories", value: round2(otherTotal) });
-  }
+
   if (residual > 0) {
     nodes.push({ name: "Net cash flow (residual)", depth: 1 });
     links.push({ source: "Income", target: "Net cash flow (residual)", value: round2(residual) });
@@ -167,6 +281,16 @@ export function buildCategoriesToMerchants(flows: CategoryMerchantFlow[]): Sanke
   const topCatSet = new Set(topCats);
   const includedCats = new Set<string>([...topCats, "Other categories"]);
 
+  // Merchant bands are keyed by display name, but the editable entity is the
+  // merchant row. Keep the strongest id we saw for each name.
+  const merchantIds = new Map<string, string | null>();
+  for (const f of flows) {
+    const known = merchantIds.get(f.merchant_name);
+    if (known === undefined || (known === null && f.merchant_id)) {
+      merchantIds.set(f.merchant_name, f.merchant_id ?? null);
+    }
+  }
+
   // Per-category merchant ranking: keep top merchants per category,
   // globally capped at TOP_MERCHANTS by value.
   const byCat = new Map<string, CategoryMerchantFlow[]>();
@@ -178,15 +302,19 @@ export function buildCategoriesToMerchants(flows: CategoryMerchantFlow[]): Sanke
   }
 
   const candidateLinks: { source: string; target: string; value: number }[] = [];
+  const folded: Record<string, { count: number; category: string }> = {};
   for (const [cat, list] of byCat) {
     list.sort((a, b) => b.total - a.total);
     const topMerchants = list.slice(0, 4);
-    const restValue = list.slice(4).reduce((s, f) => s + f.total, 0);
+    const rest = list.slice(4);
+    const restValue = rest.reduce((s, f) => s + f.total, 0);
     for (const m of topMerchants) {
       candidateLinks.push({ source: cat, target: m.merchant_name, value: round2(m.total) });
     }
     if (restValue > 0) {
-      candidateLinks.push({ source: cat, target: `Other merchants · ${cat}`, value: round2(restValue) });
+      const target = `Other merchants · ${cat}`;
+      folded[target] = { count: rest.length, category: cat };
+      candidateLinks.push({ source: cat, target, value: round2(restValue) });
     }
   }
   candidateLinks.sort((a, b) => b.value - a.value);
@@ -204,7 +332,13 @@ export function buildCategoriesToMerchants(flows: CategoryMerchantFlow[]): Sanke
   }
   for (const l of links) {
     if (!nodeNames.has(l.target)) {
-      nodes.push({ name: l.target, depth: 1 });
+      const fold = folded[l.target];
+      nodes.push({
+        name: l.target,
+        depth: 1,
+        merchantId: merchantIds.get(l.target) ?? null,
+        ...(fold ? { foldedCount: fold.count, foldedOf: fold.category } : {}),
+      });
       nodeNames.add(l.target);
     }
   }
@@ -233,11 +367,12 @@ function money(value: number): string {
 }
 
 /**
- * Income → (wealth building | spending | cash retained) → detail nodes.
+ * Income → (Investing | Spending | Saving) → detail nodes.
  *
- * Wealth building is the money that stays in the household: investment
- * contributions and mortgage principal. Spending is money that leaves.
- * Cash retained is the part of income that did neither in the period.
+ * Investing is money moved into assets: every mortgage payment plus
+ * contributions to investment, retirement, and education savings accounts.
+ * Spending is money that leaves the household. Saving is income left in
+ * checking or savings after both.
  */
 export function buildIncomeAllocationSankey(
   period: IncomeAllocationPeriod,
@@ -247,277 +382,356 @@ export function buildIncomeAllocationSankey(
      * every category (used when drilling into the Spending branch).
      */
     maxCategories?: number;
+    /**
+     * Deepest level to draw (0 = sources only, 1 = sources → divisions).
+     * A phone gets 1: deeper levels collapse into unreadable overlapping
+     * labels, so each branch is drilled into on demand.
+     */
+    maxDepth?: number;
   } = {},
 ): SankeyGraph {
   const maxCategories = options.maxCategories ?? TOP_ALLOCATION_CATEGORIES;
+  const maxDepth = options.maxDepth;
   const income = Math.max(0, period.income);
-  if (income <= 0.005) {
+  const investing = Math.max(0, period.investing_total);
+  const spending = Math.max(0, period.spending_total);
+  const saving = Math.max(
+    0,
+    typeof period.saving_total === "number"
+      ? period.saving_total
+      : income - investing - spending,
+  );
+  const outflows = investing + spending;
+
+  if (income <= 0.005 && outflows <= 0.005) {
     return {
       nodes: [],
       links: [],
-      caveats: ["No positive income in this period, so there is no income allocation to draw."],
+      caveats: ["No income or outflows in this period, so there is no income allocation to draw."],
     };
   }
 
-  const investments = Math.max(0, period.investments);
-  const mortgagePrincipal = Math.max(0, period.mortgage_principal);
-  let wealth = Math.max(period.wealth_total, investments + mortgagePrincipal);
-  wealth = Math.max(0, wealth);
-  let spending = Math.max(0, period.spending_total);
-
-  const nodes: SankeyNode[] = [
-    { name: "Income", value: round2(income), depth: 0, color: ALLOCATION_COLORS.income },
-  ];
+  const nodes: SankeyNode[] = [];
   const links: SankeyLink[] = [];
   const caveats: string[] = [];
+
+  if (income > 0.005) {
+    nodes.push({
+      name: "Income",
+      value: round2(income),
+      depth: 0,
+      color: ALLOCATION_COLORS.income,
+      segment: { type: "income" },
+    });
+  }
+
+  // Split the funding of each division between income and existing cash.
+  const incomeToInvesting = Math.min(investing, income);
+  const incomeToSpending = Math.min(spending, Math.max(0, income - incomeToInvesting));
+  const incomeToSaving = Math.min(
+    saving,
+    Math.max(0, income - incomeToInvesting - incomeToSpending),
+  );
+  const cashToInvesting = Math.max(0, investing - incomeToInvesting);
+  const cashToSpending = Math.max(0, spending - incomeToSpending);
+  const cashUsed = cashToInvesting + cashToSpending;
+
+  if (cashUsed > 0.005) {
+    nodes.push({
+      name: "Cash reserves used",
+      value: round2(cashUsed),
+      depth: 0,
+      color: ALLOCATION_COLORS.cashUsed,
+      segment: { type: "cash_reserves" },
+    });
+  }
+
   const usedNames = new Set([
     "Income",
-    "Saving",
-    "Builds wealth",
+    "Investing",
     "Spending",
-    "Cash retained",
+    "Saving",
     "Cash reserves used",
+    "Investment contributions",
+    "Mortgage payments",
+    "Other investing",
+    ESSENTIAL_GROUP_NAME,
+    NON_ESSENTIAL_GROUP_NAME,
+    "Other categories",
   ]);
   const uniqueName = (name: string, suffix: string) => {
     if (!usedNames.has(name)) {
       usedNames.add(name);
       return name;
     }
-    const candidate = `${name} (${suffix})`;
+    let candidate = `${name} (${suffix})`;
+    let n = 2;
+    while (usedNames.has(candidate)) candidate = `${name} (${suffix} ${n++})`;
     usedNames.add(candidate);
     return candidate;
   };
 
-  // ---- Wealth building -------------------------------------------------
-  let wealthRemainder = wealth - investments - mortgagePrincipal;
-  if (wealthRemainder < 0.005) wealthRemainder = 0;
-  const wealthParts = [
-    { name: "Investments", value: investments, color: ALLOCATION_COLORS.investments },
-    { name: "Mortgage principal", value: mortgagePrincipal, color: ALLOCATION_COLORS.mortgage },
-    { name: "Other wealth building", value: wealthRemainder, color: ALLOCATION_COLORS.otherWealth },
-  ].filter((part) => part.value > 0.005);
-  // "Builds wealth" is pushed by the saving branch, which decides whether it
-  // hangs under Saving (normal case) or directly off Income (overspent case).
-  const hasWealth = wealthParts.length > 0;
-  if (!hasWealth) wealth = 0;
-  // Reserve these names before spending categories are named, so a category
-  // called "Investments" cannot steal the wealth part's node.
-  for (const part of wealthParts) usedNames.add(part.name);
+  const addFundingLinks = (target: string) => {
+    if (target === "Investing") {
+      if (incomeToInvesting > 0.005) {
+        links.push({ source: "Income", target, value: round2(incomeToInvesting) });
+      }
+      if (cashToInvesting > 0.005) {
+        links.push({ source: "Cash reserves used", target, value: round2(cashToInvesting) });
+      }
+    } else if (target === "Spending") {
+      if (incomeToSpending > 0.005) {
+        links.push({ source: "Income", target, value: round2(incomeToSpending) });
+      }
+      if (cashToSpending > 0.005) {
+        links.push({ source: "Cash reserves used", target, value: round2(cashToSpending) });
+      }
+    } else if (target === "Saving" && incomeToSaving > 0.005) {
+      links.push({ source: "Income", target, value: round2(incomeToSaving) });
+    }
+  };
+
+  // ---- Investing -------------------------------------------------------
+  if (investing > 0.005) {
+    nodes.push({
+      name: "Investing",
+      value: round2(investing),
+      depth: 1,
+      color: ALLOCATION_COLORS.investing,
+      segment: { type: "investing" },
+    });
+    addFundingLinks("Investing");
+
+    let contributions = Math.max(0, period.investment_contributions);
+    let mortgagePayments = Math.max(0, period.mortgage_payments);
+    const detailSum = contributions + mortgagePayments;
+    if (detailSum > investing + 0.005) {
+      const scale = investing / detailSum;
+      contributions *= scale;
+      mortgagePayments *= scale;
+    }
+    const otherInvesting = Math.max(0, investing - contributions - mortgagePayments);
+    const investingParts = [
+      {
+        name: "Investment contributions",
+        value: contributions,
+        color: ALLOCATION_COLORS.investments,
+        segment: { type: "investment_contributions" } as SankeySegment,
+      },
+      {
+        name: "Mortgage payments",
+        value: mortgagePayments,
+        color: ALLOCATION_COLORS.mortgage,
+        segment: { type: "mortgage_payments" } as SankeySegment,
+      },
+      {
+        name: "Other investing",
+        value: otherInvesting,
+        color: ALLOCATION_COLORS.otherInvesting,
+        segment: { type: "other_investing" } as SankeySegment,
+      },
+    ].filter((part) => part.value > 0.005);
+    for (const part of investingParts) {
+      nodes.push({
+        name: part.name,
+        value: round2(part.value),
+        depth: 2,
+        color: part.color,
+        segment: part.segment,
+      });
+      links.push({ source: "Investing", target: part.name, value: round2(part.value) });
+    }
+  }
 
   // ---- Spending --------------------------------------------------------
-  const sortedCategories = [...period.spending_categories]
-    .filter((category) => category.total > 0.005)
-    .sort((a, b) => b.total - a.total);
-  const topCategories = Number.isFinite(maxCategories)
-    ? sortedCategories.slice(0, maxCategories)
-    : sortedCategories;
-  const rest = Number.isFinite(maxCategories)
-    ? sortedCategories.slice(maxCategories)
-    : [];
-  const otherCategoryTotal = rest.reduce((sum, category) => sum + category.total, 0);
-  const categoryTotal = topCategories.reduce((sum, category) => sum + category.total, 0) +
-    otherCategoryTotal;
-
-  const spendingLeaves: {
-    name: string;
-    value: number;
-    color: string;
-    drillKey?: string;
-    drillable?: boolean;
-  }[] = [];
-  topCategories.forEach((category, index) => {
-    spendingLeaves.push({
-      name: uniqueName(category.name, "category"),
-      value: category.total,
-      color: SPENDING_COLORS[index % SPENDING_COLORS.length],
-      // The raw name is what the merchant-flow API returns; the displayed
-      // name may carry a de-duplication suffix.
-      drillKey: category.name,
-    });
-  });
-  if (otherCategoryTotal > 0.005) {
-    spendingLeaves.push({
-      name: uniqueName("Other categories", "spending"),
-      value: otherCategoryTotal,
-      color: ALLOCATION_COLORS.otherCategory,
-      // The fold has no merchant key, but its members can be listed.
-      drillable: true,
-    });
-  }
-  let unclassifiedSpending = spending - categoryTotal;
-  if (unclassifiedSpending > 0.005) {
-    spendingLeaves.push({
-      name: "Uncategorized spending",
-      value: unclassifiedSpending,
-      color: ALLOCATION_COLORS.uncategorized,
-    });
-  } else if (unclassifiedSpending < -0.005) {
-    // Category detail should never exceed the reported total; trust the detail.
-    spending = categoryTotal;
-    unclassifiedSpending = 0;
-  }
-  if (spendingLeaves.length === 0 && spending > 0.005) {
-    spendingLeaves.push({
-      name: "Uncategorized spending",
-      value: spending,
-      color: ALLOCATION_COLORS.uncategorized,
-    });
-  }
-  if (spendingLeaves.length > 0) {
+  if (spending > 0.005) {
     nodes.push({
       name: "Spending",
       value: round2(spending),
       depth: 1,
       color: ALLOCATION_COLORS.spending,
+      segment: { type: "spending" },
     });
-    for (const leaf of spendingLeaves) {
+    addFundingLinks("Spending");
+
+    const sortedCategories = [...period.spending_categories]
+      .filter((category) => category.total > 0.005)
+      .sort((a, b) => b.total - a.total);
+    const categoryTotal = sortedCategories.reduce((sum, category) => sum + category.total, 0);
+    let unclassifiedSpending = spending - categoryTotal;
+    if (unclassifiedSpending < -0.005) {
+      // Category detail should never exceed the reported total; trust the detail.
+      unclassifiedSpending = 0;
+    }
+
+    const groups = [
+      {
+        name: ESSENTIAL_GROUP_NAME,
+        color: ESSENTIAL_COLOR,
+        otherName: OTHER_ESSENTIAL_NAME,
+        categories: sortedCategories.filter((category) => category.is_essential === true),
+        unclassified: 0,
+        essential: true,
+      },
+      {
+        name: NON_ESSENTIAL_GROUP_NAME,
+        color: NON_ESSENTIAL_COLOR,
+        otherName: OTHER_NON_ESSENTIAL_NAME,
+        categories: sortedCategories.filter((category) => category.is_essential !== true),
+        unclassified: Math.max(0, unclassifiedSpending),
+        essential: false,
+      },
+    ];
+
+    for (const group of groups) {
+      const topCategories = Number.isFinite(maxCategories)
+        ? group.categories.slice(0, maxCategories)
+        : group.categories;
+      const rest = Number.isFinite(maxCategories)
+        ? group.categories.slice(maxCategories)
+        : [];
+      const otherCategoryTotal = rest.reduce((sum, category) => sum + category.total, 0);
+      const groupTotal =
+        topCategories.reduce((sum, category) => sum + category.total, 0) +
+        otherCategoryTotal +
+        group.unclassified;
+      if (groupTotal <= 0.005) continue;
+
       nodes.push({
-        name: leaf.name,
-        value: round2(leaf.value),
+        name: group.name,
+        value: round2(groupTotal),
         depth: 2,
-        color: leaf.color,
-        drillKey: leaf.drillKey,
-        drillable: leaf.drillable,
+        color: group.color,
+        segment: {
+          type: group.essential ? "essential" : "non_essential",
+        },
       });
-      links.push({ source: "Spending", target: leaf.name, value: round2(leaf.value) });
+      links.push({ source: "Spending", target: group.name, value: round2(groupTotal) });
+
+      const topCategoryNames = topCategories.map((category) => category.name);
+      topCategories.forEach((category, index) => {
+        const displayName = uniqueName(category.name, "category");
+        nodes.push({
+          name: displayName,
+          value: round2(category.total),
+          depth: 3,
+          color: SPENDING_COLORS[index % SPENDING_COLORS.length],
+          drillKey: category.name,
+          segment: {
+            type: "category",
+            category: category.name,
+            essential: category.is_essential === true,
+          },
+        });
+        links.push({
+          source: group.name,
+          target: displayName,
+          value: round2(category.total),
+        });
+      });
+      if (otherCategoryTotal > 0.005) {
+        const otherName = uniqueName(group.otherName, "spending");
+        nodes.push({
+          name: otherName,
+          value: round2(otherCategoryTotal),
+          depth: 3,
+          color: ALLOCATION_COLORS.otherCategory,
+          drillable: true,
+          segment: {
+            type: "other_categories",
+            essential: group.essential,
+            excludeCategories: topCategoryNames,
+          },
+        });
+        links.push({
+          source: group.name,
+          target: otherName,
+          value: round2(otherCategoryTotal),
+        });
+      }
+      if (group.unclassified > 0.005) {
+        const displayName = uniqueName("Uncategorized spending", "category");
+        nodes.push({
+          name: displayName,
+          value: round2(group.unclassified),
+          depth: 3,
+          color: ALLOCATION_COLORS.uncategorized,
+          segment: { type: "uncategorized" },
+        });
+        links.push({
+          source: group.name,
+          target: displayName,
+          value: round2(group.unclassified),
+        });
+      }
     }
   }
 
   // ---- Saving ----------------------------------------------------------
-  // Everything the household kept is one thing called Saving: cash that stayed
-  // put plus money moved into investments and mortgage principal. Spending is
-  // the only other use of income, so Income -> {Spending, Saving} is exhaustive
-  // and Saving's children explain what "kept" actually means.
-  const retained = income - wealth - spending;
-  const saving = Math.max(0, income - spending);
-  const savingIsShort = wealth + Math.max(0, retained) > saving + 0.005;
-  const wealthShown = wealth;
-
-  const pushWealth = (depth: number) => {
-    if (!hasWealth) return;
-    nodes.push({
-      name: "Builds wealth",
-      value: round2(wealthShown),
-      depth,
-      color: ALLOCATION_COLORS.wealth,
-    });
-    for (const part of wealthParts) {
-      nodes.push({ name: part.name, value: round2(part.value), depth: depth + 1, color: part.color });
-      usedNames.add(part.name);
-      links.push({ source: "Builds wealth", target: part.name, value: round2(part.value) });
-    }
-  };
-
   if (saving > 0.005) {
     nodes.push({
       name: "Saving",
       value: round2(saving),
       depth: 1,
       color: ALLOCATION_COLORS.saving,
+      segment: { type: "saving" },
     });
-    links.push({ source: "Income", target: "Saving", value: round2(saving) });
-    const wealthFromSaving = Math.min(wealthShown, saving);
-    if (hasWealth && wealthFromSaving > 0.005) {
-      pushWealth(2);
-      links.push({ source: "Saving", target: "Builds wealth", value: round2(wealthFromSaving) });
-    }
-    const cashRetained = saving - (hasWealth ? wealthFromSaving : 0);
-    if (cashRetained > 0.005) {
-      nodes.push({
-        name: "Cash retained",
-        value: round2(cashRetained),
-        depth: 2,
-        color: ALLOCATION_COLORS.cash,
-      });
-      links.push({ source: "Saving", target: "Cash retained", value: round2(cashRetained) });
-      caveats.push(
-        "Cash retained is income that was neither spent nor moved to investments or mortgage principal. It is not investment growth.",
-      );
-    }
-    if (spending > 0.005) {
-      links.push({ source: "Income", target: "Spending", value: round2(spending) });
-    }
-  } else {
-    // Nothing was saved: each bucket is funded by income and then by cash.
-    const fundedWealth = Math.min(wealth, income);
-    const fundedSpending = Math.min(spending, Math.max(0, income - fundedWealth));
-    if (hasWealth) {
-      pushWealth(1);
-      if (fundedWealth > 0.005) {
-        links.push({ source: "Income", target: "Builds wealth", value: round2(fundedWealth) });
-      }
-    }
-    if (fundedSpending > 0.005) {
-      links.push({ source: "Income", target: "Spending", value: round2(fundedSpending) });
-    }
+    addFundingLinks("Saving");
   }
 
-  const outflow = wealth + spending;
-  if (outflow > income + 0.005) {
-    // Outflows exceed income: show how much of each bucket came from existing cash.
-    const fundedWealth = Math.min(wealth, income);
-    const fundedSpending = Math.min(spending, Math.max(0, income - fundedWealth));
-    const cashUsed = outflow - fundedWealth - fundedSpending;
-    if (cashUsed > 0.005) {
-      nodes.push({
-        name: "Cash reserves used",
-        value: round2(cashUsed),
-        depth: 0,
-        color: ALLOCATION_COLORS.cashUsed,
-      });
-      const wealthFromCash = wealth - fundedWealth;
-      const spendingFromCash = spending - fundedSpending;
-      if (wealthFromCash > 0.005) {
-        links.push({
-          source: "Cash reserves used",
-          target: "Builds wealth",
-          value: round2(wealthFromCash),
-        });
-      }
-      if (spendingFromCash > 0.005) {
-        links.push({
-          source: "Cash reserves used",
-          target: "Spending",
-          value: round2(spendingFromCash),
-        });
-      }
-    }
+  if (cashUsed > 0.005) {
     caveats.push(
-      `Outflows exceeded income by ${money(Math.abs(income - outflow))}; the shortfall is drawn from existing cash.`,
+      `Outflows exceeded income by ${money(cashUsed)}; the shortfall came from existing cash reserves.`,
     );
   }
-  if (savingIsShort) {
-    caveats.push(
-      "Wealth building exceeds what was saved from income, so part of it was funded from existing cash.",
-    );
-  }
-
   if (period.is_partial) {
     caveats.push("This period is clipped to the selected date range and may be partial.");
   }
-  if (wealth > 0.005) {
+  if (investing > 0.005) {
     caveats.push(
-      "Wealth building counts transfers into investment accounts plus mortgage principal repaid; it is not investment growth.",
+      "Investing counts all mortgage payments plus transfers into investment, " +
+        "retirement, and education savings accounts. It is money moved into assets, " +
+        "not investment growth.",
     );
-    if (mortgagePrincipal > 0.005) {
+    if (period.mortgage_payments > 0.005) {
       caveats.push(
-        "Mortgage principal is the reduction in the mortgage balance. Interest, escrow, and fees remain spending.",
+        "Mortgage payments include both principal and interest; they are not split.",
       );
     }
   } else {
-    caveats.push("No wealth-building outflows were recorded in this period.");
+    caveats.push("No investing outflows were recorded in this period.");
+  }
+  if (saving > 0.005) {
+    caveats.push(
+      "Saving is income left in checking and savings accounts after spending and investing.",
+    );
   }
 
   // Bars carry their share of income so a wide band is readable as a number,
-  // not just as a height. Cash reserves are outside income and get no share.
-  for (const node of nodes) {
-    if (node.name === "Income" || node.depth === 0) continue;
+  // not just as a height. Sources outside income get no share.
+  // Depth capping happens first so a dropped level cannot leave a dangling link.
+  const visibleNodes =
+    maxDepth === undefined
+      ? nodes
+      : nodes.filter((node) => (node.depth ?? 0) <= maxDepth);
+  const visibleNames = new Set(visibleNodes.map((node) => node.name));
+  const visibleLinks = links.filter(
+    (link) => visibleNames.has(link.source) && visibleNames.has(link.target),
+  );
+
+  for (const node of visibleNodes) {
+    if (node.name === "Income" || node.name === "Cash reserves used" || node.depth === 0) continue;
     if (typeof node.value === "number" && income > 0) {
       node.share = Math.max(0, Math.min(1, node.value / income));
     }
   }
 
-  return { nodes, links, caveats: [...new Set(caveats)], shareOf: "income" };
+  return {
+    nodes: visibleNodes,
+    links: visibleLinks,
+    caveats: [...new Set(caveats)],
+    shareOf: "income",
+  };
 }
 
 /**
@@ -621,6 +835,13 @@ export function buildMerchantBreakdown(
       depth: 1,
       color: SPENDING_COLORS[index % SPENDING_COLORS.length],
       share: total > 0 ? round2(row.total / total) : undefined,
+      merchantId: row.merchant_id ?? null,
+      segment: {
+        type: "merchant",
+        category: categoryKey,
+        merchantId: row.merchant_id ?? null,
+        merchantName: row.merchant_name,
+      },
     });
     links.push({ source: displayName, target: row.merchant_name, value: round2(row.total) });
   });
@@ -632,6 +853,12 @@ export function buildMerchantBreakdown(
       depth: 1,
       color: ALLOCATION_COLORS.otherCategory,
       share: total > 0 ? round2(other / total) : undefined,
+      foldedCount: folded.length,
+      foldedOf: displayName,
+      segment: {
+        type: "other_merchants",
+        category: categoryKey,
+      },
     });
     links.push({ source: displayName, target: "Other merchants", value: round2(other) });
   }
@@ -650,8 +877,8 @@ export function buildMerchantBreakdown(
   ) {
     caveats.push(
       `Merchant totals (${money(total)}) differ from the ${displayName} figure ` +
-        `(${money(options.expectedTotal)}) because the allocation view reclassifies ` +
-        "mortgage principal and synthesized mortgage interest.",
+        `(${money(options.expectedTotal)}) because the allocation view applies different ` +
+        "categorization rules than merchant totals.",
     );
   }
   return { nodes, links, caveats, shareOf: displayName };
@@ -692,8 +919,68 @@ export function buildCategoryGroupBreakdown(
       depth: 1,
       color: SPENDING_COLORS[index % SPENDING_COLORS.length],
       share: groupTotal > 0 ? round2(row.total / groupTotal) : undefined,
+      segment: {
+        type: "category",
+        category: row.name,
+        essential: row.is_essential === true,
+      },
     });
     links.push({ source: rootName, target: name, value: round2(row.total) });
   });
   return { nodes, links, caveats: [], shareOf: rootName };
+}
+
+/**
+ * Height a Sankey needs so its label column does not overlap itself.
+ *
+ * ECharts sizes nodes from the flow values, not from the text beside them, so a
+ * fixed container squeezes a long right-hand column (the "Spending → category"
+ * and "category → merchant" views) until the 11px labels collide. Reserve the
+ * wrapped label height per node in the busiest column and let the chart grow,
+ * with the caller's height as the floor and a bounded factor so a phone does not
+ * turn one chart into a multi-screen scroll.
+ */
+export const SANKEY_LABEL_CHARS_PER_LINE = 14;
+export const SANKEY_LABEL_LINE_HEIGHT = 16;
+const SANKEY_LABEL_ROW_PADDING = 8;
+export const SANKEY_NODE_GAP = 10;
+const SANKEY_CHART_PADDING = 24;
+
+export function sankeyHeight(
+  graph: SankeyGraph,
+  { minHeight = 380, maxGrowth = 3 }: { minHeight?: number; maxGrowth?: number } = {},
+): number {
+  if (graph.nodes.length === 0) return minHeight;
+  // The formatter appends "  27.0%" — six characters on top of the name.
+  const busiest = new Map<number, { height: number; count: number }>();
+  for (const node of graph.nodes) {
+    const depth = node.depth ?? 0;
+    const chars = node.name.length + (node.share === undefined ? 0 : 6);
+    const lines = Math.max(1, Math.ceil(chars / SANKEY_LABEL_CHARS_PER_LINE));
+    const reserved = lines * SANKEY_LABEL_LINE_HEIGHT + SANKEY_LABEL_ROW_PADDING;
+    const column = busiest.get(depth) ?? { height: 0, count: 0 };
+    busiest.set(depth, { height: column.height + reserved, count: column.count + 1 });
+  }
+  const needed = Math.max(
+    ...[...busiest.values()].map(
+      ({ height, count }) =>
+        height + SANKEY_NODE_GAP * Math.max(0, count - 1) + SANKEY_CHART_PADDING,
+    ),
+  );
+  return Math.round(Math.min(Math.max(minHeight, needed), minHeight * maxGrowth));
+}
+
+/**
+ * Whether a node's label fits the band ECharts drew for it.
+ *
+ * Node heights follow the values, and a label is vertically centred, so the text
+ * may spill half a node gap above and below its band. A long bank descriptor
+ * ("ALLY ALLY PAYMT ACH WEB-RECUR xxxxxxxx2517") wraps to three or four 16px
+ * lines and cannot fit the 20px band a small flow earns — drawing it anyway is
+ * what turned the labels into a grey smear. The tooltip and the tables below the
+ * chart still carry those names.
+ */
+export function sankeyLabelFits(name: string, bandHeight: number): boolean {
+  const lines = Math.max(1, Math.ceil(name.length / SANKEY_LABEL_CHARS_PER_LINE));
+  return bandHeight + SANKEY_NODE_GAP >= lines * SANKEY_LABEL_LINE_HEIGHT;
 }

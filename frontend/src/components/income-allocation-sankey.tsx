@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import { fmtMoney } from "@/lib/format";
+import { fmtMoney, fmtPct } from "@/lib/format";
 import { CategorizerWizard } from "@/components/categorizer-wizard";
 import { MerchantDetailDialog } from "@/components/merchant-detail-dialog";
 import {
@@ -193,7 +193,6 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
         case "Spending":
         case "Investing":
         case "Saving":
-        case "Cash reserves used":
         case ESSENTIAL_GROUP_NAME:
         case NON_ESSENTIAL_GROUP_NAME:
           return focusSankey(expandedGraph, node.name)?.graph ?? null;
@@ -259,10 +258,16 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
     ? Math.max(0, period.spending_non_essential ?? period.spending_total - spendingEssential)
     : 0;
 
+  const outflows = period ? period.investing_total + period.spending_total : 0;
+  const outflowsPct = period && period.income > 0 ? outflows / period.income : null;
+
   const summary = period
     ? [
         `Sankey diagram for ${period.label}.`,
         `Income ${fmtMoney(period.income)}.`,
+        outflowsPct !== null
+          ? `Outflows ${fmtMoney(outflows)} (${fmtPct(outflowsPct)} of income).`
+          : "",
         `Investing ${fmtMoney(period.investing_total)}: investment contributions ${fmtMoney(period.investment_contributions)}, mortgage payments ${fmtMoney(period.mortgage_payments)}.`,
         `Saving ${fmtMoney(period.saving_total)} left in checking and savings.`,
         `Spending ${fmtMoney(period.spending_total)} (essential ${fmtMoney(spendingEssential)}, non-essential ${fmtMoney(spendingNonEssential)})${
@@ -297,7 +302,7 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
             Where your income goes
           </h2>
           <p className="text-xs text-muted-foreground">
-            Spending, saving, and investing — mortgage payments count as investing.
+            Percentages are of income — mortgage payments count as investing.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -403,7 +408,16 @@ export function IncomeAllocationSection({ start, end }: { start: string; end: st
             </div>
 
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <Stat label="Income" value={fmtMoney(period.income)} color="#0ea5e9" />
+              <Stat
+                label="Income"
+                value={fmtMoney(period.income)}
+                color="#0ea5e9"
+                hint={
+                  outflowsPct !== null
+                    ? `Outflows ${fmtMoney(outflows)} · ${fmtPct(outflowsPct)} of income`
+                    : undefined
+                }
+              />
               <Stat
                 label="Investing"
                 value={fmtMoney(period.investing_total)}

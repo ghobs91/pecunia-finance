@@ -207,7 +207,7 @@ describe("buildIncomeAllocationSankey", () => {
     expect(graph.caveats.some((c) => c.includes("not split"))).toBe(true);
   });
 
-  it("shows cash reserves used when outflows exceed income", () => {
+  it("keeps income as the sole 100% source when outflows exceed income", () => {
     const graph = buildIncomeAllocationSankey(
       allocationPeriod({
         income: 3000,
@@ -224,11 +224,16 @@ describe("buildIncomeAllocationSankey", () => {
     expect(graph.links).toEqual(
       expect.arrayContaining([
         { source: "Income", target: "Investing", value: 500 },
-        { source: "Income", target: "Spending", value: 2500 },
-        { source: "Cash reserves used", target: "Spending", value: 1000 },
+        { source: "Income", target: "Spending", value: 3500 },
       ]),
     );
-    expect(graph.nodes.find((n) => n.name === "Cash reserves used")?.value).toBe(1000);
+    expect(graph.nodes.some((n) => n.name === "Cash reserves used")).toBe(false);
+    const nodes = new Map(graph.nodes.map((node) => [node.name, node]));
+    expect(nodes.get("Income")?.share).toBeUndefined();
+    // Outflows keep their full value and their share is still against income,
+    // so the ratio reads above 100% when cash covers the shortfall.
+    expect(nodes.get("Spending")?.share).toBeCloseTo(3500 / 3000, 5);
+    expect(nodes.get("Investing")?.share).toBeCloseTo(500 / 3000, 5);
     expect(graph.caveats.some((c) => c.includes("Outflows exceeded income"))).toBe(true);
   });
 
@@ -317,6 +322,27 @@ describe("buildIncomeAllocationSankey", () => {
     expect(graph.caveats).toHaveLength(1);
   });
 
+  it("returns an empty graph when there is no income but there are outflows", () => {
+    const graph = buildIncomeAllocationSankey(
+      allocationPeriod({
+        income: 0,
+        investing_total: 0,
+        investment_contributions: 0,
+        mortgage_payments: 0,
+        spending_total: 500,
+        spending_categories: [{ name: "Groceries", total: 500 }],
+        saving_total: 0,
+        cash_reserves_used: 500,
+        unallocated: -500,
+        total_outflows: 500,
+      }),
+    );
+    expect(graph.nodes).toEqual([]);
+    expect(graph.links).toEqual([]);
+    expect(graph.caveats).toHaveLength(1);
+    expect(graph.caveats[0]).toContain("funded from existing cash");
+  });
+
   it("names income as the base for every share", () => {
     expect(buildIncomeAllocationSankey(allocationPeriod()).shareOf).toBe("income");
   });
@@ -360,12 +386,13 @@ describe("buildIncomeAllocationSankey", () => {
       { maxDepth: 1 },
     );
     const names = graph.nodes.map((node) => node.name);
-    expect(names).toEqual(
-      expect.arrayContaining(["Income", "Investing", "Spending", "Cash reserves used"]),
-    );
-    // The shortfall source sits at the income level, so it survives the cap.
+    expect(names).toEqual(expect.arrayContaining(["Income", "Investing", "Spending"]));
+    expect(names).not.toContain("Cash reserves used");
     expect(graph.links).toEqual(
-      expect.arrayContaining([{ source: "Cash reserves used", target: "Spending", value: 1000 }]),
+      expect.arrayContaining([
+        { source: "Income", target: "Investing", value: 500 },
+        { source: "Income", target: "Spending", value: 3500 },
+      ]),
     );
     const kept = new Set(names);
     expect(graph.links.every((link) => kept.has(link.source) && kept.has(link.target))).toBe(true);

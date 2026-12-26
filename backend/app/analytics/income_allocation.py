@@ -1006,7 +1006,7 @@ def calculate_income_allocation(
         "spending. Spending is first split into essential and non-essential categories; "
         "uncategorized spending is treated as non-essential.",
         "Saving is income left in checking and savings after spending and investing.",
-        "When outflows exceed income, existing cash covers the difference and is shown as "
+        "When outflows exceed income, existing cash covers the difference and is reported as "
         "'Cash reserves used'.",
     ]
 

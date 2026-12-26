@@ -395,19 +395,29 @@ export function buildIncomeAllocationSankey(
   const income = Math.max(0, period.income);
   const investing = Math.max(0, period.investing_total);
   const spending = Math.max(0, period.spending_total);
+  const outflows = investing + spending;
+  // Saving is whatever income is left after outflows. When outflows exceed
+  // income there is no saving; the shortfall is covered from cash reserves.
   const saving = Math.max(
     0,
-    typeof period.saving_total === "number"
-      ? period.saving_total
-      : income - investing - spending,
+    Math.min(
+      typeof period.saving_total === "number"
+        ? period.saving_total
+        : income - investing - spending,
+      income - outflows,
+    ),
   );
-  const outflows = investing + spending;
+  const cashUsed = Math.max(0, outflows - income);
 
-  if (income <= 0.005 && outflows <= 0.005) {
+  if (income <= 0.005) {
     return {
       nodes: [],
       links: [],
-      caveats: ["No income or outflows in this period, so there is no income allocation to draw."],
+      caveats: [
+        outflows > 0.005
+          ? "No income in this period, so there is no income allocation to draw; outflows were funded from existing cash."
+          : "No income or outflows in this period, so there is no income allocation to draw.",
+      ],
     };
   }
 
@@ -415,43 +425,23 @@ export function buildIncomeAllocationSankey(
   const links: SankeyLink[] = [];
   const caveats: string[] = [];
 
-  if (income > 0.005) {
-    nodes.push({
-      name: "Income",
-      value: round2(income),
-      depth: 0,
-      color: ALLOCATION_COLORS.income,
-      segment: { type: "income" },
-    });
-  }
-
-  // Split the funding of each division between income and existing cash.
-  const incomeToInvesting = Math.min(investing, income);
-  const incomeToSpending = Math.min(spending, Math.max(0, income - incomeToInvesting));
-  const incomeToSaving = Math.min(
-    saving,
-    Math.max(0, income - incomeToInvesting - incomeToSpending),
-  );
-  const cashToInvesting = Math.max(0, investing - incomeToInvesting);
-  const cashToSpending = Math.max(0, spending - incomeToSpending);
-  const cashUsed = cashToInvesting + cashToSpending;
-
-  if (cashUsed > 0.005) {
-    nodes.push({
-      name: "Cash reserves used",
-      value: round2(cashUsed),
-      depth: 0,
-      color: ALLOCATION_COLORS.cashUsed,
-      segment: { type: "cash_reserves" },
-    });
-  }
+  // Income is always the sole source on the left, so it reads as 100% of the
+  // diagram. Outflows are drawn at their full value and their shares are
+  // expressed against income, which can exceed 100% when cash reserves cover a
+  // shortfall.
+  nodes.push({
+    name: "Income",
+    value: round2(income),
+    depth: 0,
+    color: ALLOCATION_COLORS.income,
+    segment: { type: "income" },
+  });
 
   const usedNames = new Set([
     "Income",
     "Investing",
     "Spending",
     "Saving",
-    "Cash reserves used",
     "Investment contributions",
     "Mortgage payments",
     "Other investing",
@@ -471,26 +461,6 @@ export function buildIncomeAllocationSankey(
     return candidate;
   };
 
-  const addFundingLinks = (target: string) => {
-    if (target === "Investing") {
-      if (incomeToInvesting > 0.005) {
-        links.push({ source: "Income", target, value: round2(incomeToInvesting) });
-      }
-      if (cashToInvesting > 0.005) {
-        links.push({ source: "Cash reserves used", target, value: round2(cashToInvesting) });
-      }
-    } else if (target === "Spending") {
-      if (incomeToSpending > 0.005) {
-        links.push({ source: "Income", target, value: round2(incomeToSpending) });
-      }
-      if (cashToSpending > 0.005) {
-        links.push({ source: "Cash reserves used", target, value: round2(cashToSpending) });
-      }
-    } else if (target === "Saving" && incomeToSaving > 0.005) {
-      links.push({ source: "Income", target, value: round2(incomeToSaving) });
-    }
-  };
-
   // ---- Investing -------------------------------------------------------
   if (investing > 0.005) {
     nodes.push({
@@ -500,7 +470,7 @@ export function buildIncomeAllocationSankey(
       color: ALLOCATION_COLORS.investing,
       segment: { type: "investing" },
     });
-    addFundingLinks("Investing");
+    links.push({ source: "Income", target: "Investing", value: round2(investing) });
 
     let contributions = Math.max(0, period.investment_contributions);
     let mortgagePayments = Math.max(0, period.mortgage_payments);
@@ -552,7 +522,7 @@ export function buildIncomeAllocationSankey(
       color: ALLOCATION_COLORS.spending,
       segment: { type: "spending" },
     });
-    addFundingLinks("Spending");
+    links.push({ source: "Income", target: "Spending", value: round2(spending) });
 
     const sortedCategories = [...period.spending_categories]
       .filter((category) => category.total > 0.005)
@@ -676,7 +646,7 @@ export function buildIncomeAllocationSankey(
       color: ALLOCATION_COLORS.saving,
       segment: { type: "saving" },
     });
-    addFundingLinks("Saving");
+    links.push({ source: "Income", target: "Saving", value: round2(saving) });
   }
 
   if (cashUsed > 0.005) {
@@ -708,7 +678,8 @@ export function buildIncomeAllocationSankey(
   }
 
   // Bars carry their share of income so a wide band is readable as a number,
-  // not just as a height. Sources outside income get no share.
+  // not just as a height. Income is the 100% base, so outflows can exceed 100%
+  // when cash reserves cover a shortfall.
   // Depth capping happens first so a dropped level cannot leave a dangling link.
   const visibleNodes =
     maxDepth === undefined
@@ -720,9 +691,9 @@ export function buildIncomeAllocationSankey(
   );
 
   for (const node of visibleNodes) {
-    if (node.name === "Income" || node.name === "Cash reserves used" || node.depth === 0) continue;
+    if (node.name === "Income" || node.depth === 0) continue;
     if (typeof node.value === "number" && income > 0) {
-      node.share = Math.max(0, Math.min(1, node.value / income));
+      node.share = Math.max(0, node.value / income);
     }
   }
 
